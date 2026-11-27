@@ -578,7 +578,7 @@ namespace SmartCamLight
             Info = "", Check = "", Chevron = "", Reset = "", Startup = "",
             Block = "", Sliders = "", Webcam = "",
             Mouse = "", Keyboard = "", Speed = "", Scroll = "",
-            Reverse = "", Sideways = "", Lock = "", Add = "", Edit = "";
+            Reverse = "", Sideways = "", Lock = "", Add = "", Edit = "", Globe = "";
     }
 
     // Themed renderer for context menus (tray menu, dropdowns). Each menu is styled for the DPI

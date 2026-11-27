@@ -31,8 +31,24 @@ namespace SmartCamLight
 
         public int KeysSupported, KeysDisabled;   // 0x4521 bit field: 1 Caps Lock, 2 Num Lock, 4 Scroll Lock, 8 Insert, 0x10 Windows key
 
+        // Key layouts the keyboard can switch between (0x4531), such as Windows and Mac: the
+        // keyboard's own platform numbers and their names. Null: it has no choice.
+        public int[] LayoutIds;
+        public string[] LayoutNames;
+        public int Layout = -1;               // the layout the keyboard uses with this computer
+
+        // The keyboard's number for its Windows layout, or -1.
+        public int WindowsLayout
+        {
+            get
+            {
+                int i = LayoutNames != null ? Array.IndexOf(LayoutNames, "Windows") : -1;
+                return i >= 0 ? LayoutIds[i] : -1;
+            }
+        }
+
         // Feature indexes on the device (0 = absent) and raw state the writes need.
-        internal byte fBattery, fUnified, fVoltage, fDpi, fShift, fWheel, fThumb, fFn, fHosts, fKeys;
+        internal byte fBattery, fUnified, fVoltage, fDpi, fShift, fWheel, fThumb, fFn, fHosts, fKeys, fPlatform;
         internal int fnFeature, shiftFeature;
         internal byte wheelMode, thumbDivert, host = 0xFF;
 
@@ -40,7 +56,7 @@ namespace SmartCamLight
         public bool IsKeyboard { get { return Kind == 1 || Kind == 3; } }
         public string KindName { get { return IsMouse ? (Kind == 8 ? "Trackball" : Kind == 9 ? "Touchpad" : "Mouse") : IsKeyboard ? "Keyboard" : "Device"; } }
 
-        public bool HasSettings { get { return DpiList != null || HasSmartShift || HasInvert || HasThumb || HasFnLock || KeysSupported != 0; } }
+        public bool HasSettings { get { return DpiList != null || HasSmartShift || HasInvert || HasThumb || HasFnLock || KeysSupported != 0 || LayoutIds != null; } }
 
         public LogiDevice Copy() { return (LogiDevice)MemberwiseClone(); }
 
@@ -52,7 +68,7 @@ namespace SmartCamLight
     {
         // Setting keys, saved per device model as "logi.<wpid>.<key>" in settings.ini.
         public const string KDpi = "dpi", KShift = "smartshift", KThreshold = "threshold", KInvert = "invert",
-            KThumb = "thumbinvert", KFnStandard = "fnstandard", KKeysOff = "keysoff";
+            KThumb = "thumbinvert", KFnStandard = "fnstandard", KKeysOff = "keysoff", KLayout = "layout";
 
         readonly Settings S;
         readonly Control invoker;
@@ -218,7 +234,8 @@ namespace SmartCamLight
             byte i = r[2];
             int fn = r[3] >> 4;
             bool isSet = (i == d.fDpi && fn == 3) || (i == d.fShift && fn == (d.shiftFeature == 0x2111 ? 2 : 1))
-                || (i == d.fWheel && fn == 2) || (i == d.fThumb && fn == 2) || (i == d.fFn && fn == 1) || (i == d.fKeys && fn == 2);
+                || (i == d.fWheel && fn == 2) || (i == d.fThumb && fn == 2) || (i == d.fFn && fn == 1) || (i == d.fKeys && fn == 2)
+                || (i == d.fPlatform && fn == 3);
             if (!isSet) return;
             stale.Add(d.Slot);
             if (refreshQueued) return;   // a burst of changes is read once, after the rest of the queue
@@ -358,11 +375,12 @@ namespace SmartCamLight
             byte[] data = new byte[16];
             Array.Copy(r, 4, data, 0, Math.Min(16, r.Length - 4));
             byte idx = r[2];
-            if ((r[3] & 0xF0) != 0) return;   // only event 0 (battery change) is of interest
+            if ((r[3] & 0xF0) != 0) return;   // only event 0 (battery change, layout change) is of interest
             bool known = true;
             if (idx == d.fBattery) ParseBatteryStatus(d, data);
             else if (idx == d.fUnified) ParseUnified(d, data);
             else if (idx == d.fVoltage) ParseVoltage(d, data);
+            else if (idx == d.fPlatform && d.LayoutIds != null) ReadLayout(d);   // keys pressed to switch the layout
             else known = false;
             if (!d.Online) { d.Online = true; known = true; }   // it is talking, so it is awake
             if (known) Publish();
@@ -452,10 +470,59 @@ namespace SmartCamLight
                 byte[] caps = Call(d, d.fKeys, 0);
                 d.KeysSupported = caps != null ? caps[0] & 0x1F : 0;
             }
+
+            d.fPlatform = Index(d, 0x4531);
+            ReadLayouts(d);
             if (sawTimeout) return;   // it went to sleep part-way: read everything again next time
             d.Ready = true;
-            Log.Write(string.Format("{0} ({1}): DPI {2}, SmartShift {3}, invert {4}, thumb {5}, Fn {6:X4}, keys {7:X2}",
-                d.Name, d.Wpid, d.DpiList != null, d.HasSmartShift, d.HasInvert, d.HasThumb, d.HasFnLock ? d.fnFeature : 0, d.KeysSupported));
+            Log.Write(string.Format("{0} ({1}): DPI {2}, SmartShift {3}, invert {4}, thumb {5}, Fn {6:X4}, keys {7:X2}, layouts {8}",
+                d.Name, d.Wpid, d.DpiList != null, d.HasSmartShift, d.HasInvert, d.HasThumb, d.HasFnLock ? d.fnFeature : 0, d.KeysSupported,
+                d.LayoutNames != null ? string.Join("/", d.LayoutNames) : "none"));
+        }
+
+        // OS bits in a 0x4531 platform descriptor, in the order names are picked and shown.
+        static readonly int[] OsBits = { 0x0100, 0x2000, 0x0400, 0x0800, 0x1000, 0x4000 };
+        static readonly string[] OsNames = { "Windows", "Mac", "Linux", "ChromeOS", "Android", "iOS" };
+
+        // The layouts a multi-platform keyboard offers. Function 0 says whether a computer may
+        // set the layout (byte 0, bit 1) and how many descriptors there are (byte 2); each
+        // descriptor (function 1) gives a platform number and the systems it is for (bytes 2-3).
+        void ReadLayouts(LogiDevice d)
+        {
+            d.LayoutIds = null; d.LayoutNames = null;
+            if (d.fPlatform == 0) return;
+            byte[] info = Call(d, d.fPlatform, 0);
+            if (info == null) { if (rx.LastError == 0x100) sawTimeout = true; return; }
+            if ((info[0] & 0x02) == 0) return;
+            var systems = new Dictionary<int, int>();   // platform number -> OS bits of all its descriptors
+            for (int i = 0; i < info[2] && i < 16; i++)
+            {
+                byte[] r = Call(d, d.fPlatform, 1, (byte)i);
+                if (r == null) { if (rx.LastError == 0x100) sawTimeout = true; return; }
+                int bits;
+                systems.TryGetValue(r[0], out bits);
+                systems[r[0]] = bits | (r[2] << 8) | r[3];
+            }
+            var ids = new List<int>();
+            var names = new List<string>();
+            for (int o = 0; o < OsBits.Length; o++)
+                foreach (var kv in systems)
+                    if ((kv.Value & OsBits[o]) != 0 && !ids.Contains(kv.Key) && !names.Contains(OsNames[o]))
+                    {
+                        ids.Add(kv.Key);
+                        names.Add(OsNames[o]);
+                    }
+            if (ids.Count < 2) return;
+            d.LayoutIds = ids.ToArray();
+            d.LayoutNames = names.ToArray();
+        }
+
+        // Function 2 with host 0xFF: the layout of the channel the keyboard is using now, which is
+        // this computer's. Reply: host, status, platform number, how it was set.
+        void ReadLayout(LogiDevice d)
+        {
+            byte[] r = Call(d, d.fPlatform, 2, 0xFF);
+            if (r != null) d.Layout = r[2];
         }
 
         // Sensor 0's DPI list: 16-bit values; a value 0xE000 | step means "every step up to the next value".
@@ -508,6 +575,7 @@ namespace SmartCamLight
                 if (r != null) d.FnStandard = (d.fnFeature == 0x40A3 ? r[1] : r[0]) == 0;
             }
             if (d.KeysSupported != 0 && (r = Call(d, d.fKeys, 1)) != null) d.KeysDisabled = r[0] & d.KeysSupported;
+            if (d.LayoutIds != null) ReadLayout(d);
         }
 
         // ---------------- Battery ----------------
@@ -571,6 +639,7 @@ namespace SmartCamLight
                 case KThumb: d.ThumbInverted = v != 0; break;
                 case KFnStandard: d.FnStandard = v != 0; break;
                 case KKeysOff: d.KeysDisabled = v & d.KeysSupported; break;
+                case KLayout: if (d.LayoutIds != null && Array.IndexOf(d.LayoutIds, v) >= 0) d.Layout = v; break;
             }
         }
 
@@ -585,6 +654,7 @@ namespace SmartCamLight
                 case KThumb: return d.ThumbInverted ? 1 : 0;
                 case KFnStandard: return d.FnStandard ? 1 : 0;
                 case KKeysOff: return d.KeysDisabled;
+                case KLayout: return d.Layout;
             }
             return 0;
         }
@@ -599,6 +669,7 @@ namespace SmartCamLight
                 case KThumb: return d.HasThumb;
                 case KFnStandard: return d.HasFnLock;
                 case KKeysOff: return d.KeysSupported != 0;
+                case KLayout: return d.LayoutIds != null;
             }
             return false;
         }
@@ -632,17 +703,36 @@ namespace SmartCamLight
                     int v;
                     if (kv.Key.StartsWith(prefix) && int.TryParse(kv.Value, out v)) saved[kv.Key.Substring(prefix.Length)] = v;
                 }
-            bool shiftDirty = false;
+            int shiftBefore = ShiftByte(d);
             foreach (var kv in saved)
             {
-                if (!Supports(d, kv.Key) || GetModel(d, kv.Key) == kv.Value) continue;
+                if (kv.Key == KLayout || !Supports(d, kv.Key) || GetModel(d, kv.Key) == kv.Value) continue;
                 SetModel(d, kv.Key, kv.Value);
-                if (kv.Key == KShift || kv.Key == KThreshold) { shiftDirty = true; continue; }   // one write covers both
+                if (kv.Key == KShift || kv.Key == KThreshold) continue;   // one write covers both, below
                 Send(d, kv.Key);
                 Log.Write("Re-applied " + d.Name + " " + kv.Key + " = " + kv.Value);
             }
-            if (shiftDirty) { Send(d, KShift); Log.Write("Re-applied " + d.Name + " SmartShift"); }
+            // While SmartShift is off the device keeps no threshold, so a saved threshold alone
+            // never needs a write.
+            if (d.HasSmartShift && ShiftByte(d) != shiftBefore) { Send(d, KShift); Log.Write("Re-applied " + d.Name + " SmartShift"); }
+
+            // The layout follows the user's choice, or Windows when there is none: a keyboard used
+            // with a Mac can come back set up for Mac keys.
+            if (d.LayoutIds != null)
+            {
+                int want;
+                if (!saved.TryGetValue(KLayout, out want) || Array.IndexOf(d.LayoutIds, want) < 0) want = d.WindowsLayout;
+                if (want >= 0 && d.Layout != want)
+                {
+                    d.Layout = want;
+                    Send(d, KLayout);
+                    Log.Write("Set " + d.Name + " to the " + d.LayoutNames[Array.IndexOf(d.LayoutIds, want)] + " layout");
+                }
+            }
         }
+
+        // The SmartShift value the device holds: the threshold, or 0xFF when SmartShift is off.
+        static int ShiftByte(LogiDevice d) { return d.SmartShiftOn ? Math.Max(1, Math.Min(254, d.SmartShiftThreshold)) : 0xFF; }
 
         // The only place that writes to a device. In preview mode nothing is sent.
         void Send(LogiDevice d, string key)
@@ -676,6 +766,10 @@ namespace SmartCamLight
                     break;
                 case KKeysOff:
                     r = Call(d, d.fKeys, 2, (byte)(d.KeysDisabled & d.KeysSupported));
+                    break;
+                case KLayout:
+                    // Host 0xFF: the channel the keyboard is using now, which is this computer's.
+                    if (d.Layout >= 0) r = Call(d, d.fPlatform, 3, 0xFF, (byte)d.Layout);
                     break;
             }
             if (r == null)

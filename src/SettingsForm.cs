@@ -781,8 +781,9 @@ namespace SmartCamLight
             string other = logi.OtherApp;
             var key = new System.Text.StringBuilder((logi.ReceiverFound ? "R" : "-") + other);
             foreach (var d in devs)
-                key.AppendFormat("|{0},{1},{2},{3},{4},{5},{6}{7}{8}{9},{10}", d.Slot, d.Wpid, d.Ready, d.Protocol,
-                    d.DpiList != null ? d.DpiList.Length : 0, d.HasSmartShift, d.HasInvert, d.HasThumb, d.HasFnLock, d.KeysSupported, d.Name);
+                key.AppendFormat("|{0},{1},{2},{3},{4},{5},{6}{7}{8}{9},{10},{11}", d.Slot, d.Wpid, d.Ready, d.Protocol,
+                    d.DpiList != null ? d.DpiList.Length : 0, d.HasSmartShift, d.HasInvert, d.HasThumb, d.HasFnLock, d.KeysSupported, d.Name,
+                    d.LayoutNames != null ? string.Join("/", d.LayoutNames) : "");
             if (key.ToString() != devLayout)
             {
                 devLayout = key.ToString();
@@ -919,6 +920,25 @@ namespace SmartCamLight
             if (dev.HasFnLock)
                 DeviceToggle(card, dev, G.Lock, "Fn lock", "When on, F1 to F12 work as normal function keys. Hold Fn to use the media keys.",
                     LogiManager.KFnStandard, d => d.FnStandard);
+
+            if (dev.LayoutIds != null)
+            {
+                card.Add(new SettingRow(G.Globe, "Keyboard layout",
+                    "Sets the keys up for Windows or Mac. Each time the keyboard connects to this PC, SmartCamLight puts your choice back. Until you pick one, it uses Windows.",
+                    null));
+                var chips = card.Add(new ChipsRow("Layout"));
+                for (int i = 0; i < dev.LayoutIds.Length; i++)
+                {
+                    int id = dev.LayoutIds[i];
+                    var chip = chips.AddChip(dev.LayoutNames[i]);
+                    chip.Click += delegate
+                    {
+                        foreach (var c in chips.Chips) c.Selected = c == chip;
+                        SendDevice(dev, LogiManager.KLayout, id);
+                    };
+                    Bind(dev.Slot, d => chip.Selected = d.Layout == id);
+                }
+            }
 
             if (dev.KeysSupported != 0)
             {
