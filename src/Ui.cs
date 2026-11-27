@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace SmartCamLight
+namespace Illogic
 {
     // Theme, fonts, DPI scale and drawing helpers.
     //
@@ -567,7 +567,9 @@ namespace SmartCamLight
         public const string Light = "", Camera = "", Settings = "", Power = "",
             Brightness = "", Color = "", Timer = "", Video = "", Folder = "",
             Info = "", Check = "", Chevron = "", Reset = "", Startup = "",
-            Block = "", Sliders = "", Webcam = "";
+            Block = "", Sliders = "", Webcam = "",
+            Mic = "", MicOff = "", Equalizer = "", Speaker = "", Record = "", Volume = "",
+            Download = "";
     }
 
     // Themed renderer for context menus (tray menu, dropdowns). Each menu is styled for the DPI

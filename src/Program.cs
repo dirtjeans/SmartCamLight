@@ -2,10 +2,13 @@ using System;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace SmartCamLight
+namespace Illogic
 {
     static partial class Program
     {
+        // The app's name, as shown to the user and used for its settings folder and autostart entry.
+        public const string Name = "Illogic";
+
         // --preview: a read-only run for trying the interface. Nothing is sent to the light or
         // the camera, and no settings, log or autostart entry are written.
         public static bool Preview;
@@ -29,7 +32,7 @@ namespace SmartCamLight
             if (Has(args, "--solid")) Ui.NoBackdrop = true;      // plain background instead of Mica
 
             bool created;
-            string eventName = "SmartCamLight_ShowSettings_v1" + (Preview ? "_preview" : "");
+            string eventName = Name + "_ShowSettings_v1" + (Preview ? "_preview" : "");
             using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName, out created))
             {
                 if (!created)

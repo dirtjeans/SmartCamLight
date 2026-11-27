@@ -5,7 +5,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace SmartCamLight
+namespace Illogic
 {
     class SettingsForm : Form, IMessageFilter
     {
@@ -32,6 +32,30 @@ namespace SmartCamLight
         readonly List<SliderRow> camRows = new List<SliderRow>();
         const int CamFixedItems = 2;
 
+        // Microphone page
+        const int MicPage = 2;
+        bool audioLoaded;
+        Toggle tVoice, tMute;
+        SettingRow rowVoice, rowTest, rowPresetInfo;
+        OptionalRow rowCable;
+        DropDown ddMic, ddOut;
+        SliderRow rowMicLevel;
+        LevelMeter meter;
+        ChipsRow voicePresets;
+        FlatButton btnRecord, btnPlayFx, btnPlayDry;
+        readonly List<SliderRow> voiceRows = new List<SliderRow>();
+        readonly Timer meterTimer = new Timer { Interval = 33 };
+        string micLevelId;
+        // "Test your voice": the clip lives only in memory.
+        ClipRecorder recorder;
+        ClipPlayer player;
+        float[] clip;
+        int clipPeakDb;                 // the test clip's loudest moment, in dBFS
+        TestClip playing;
+        FlatButton playingButton;
+        DateTime recordStart, playStart;
+        const int TestSeconds = 5;
+
         // General page
         Toggle tStartup;
 
@@ -49,7 +73,7 @@ namespace SmartCamLight
         {
             this.app = app;
             AutoScaleMode = AutoScaleMode.None;
-            Text = Program.Preview ? "SmartCamLight (preview)" : "SmartCamLight";
+            Text = Program.Preview ? Program.Name + " (preview)" : Program.Name;
             Icon = IconArt.MakeIcon(32, true, false, false);
             StartPosition = FormStartPosition.Manual;
 
@@ -64,9 +88,13 @@ namespace SmartCamLight
             Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
 
             Application.AddMessageFilter(this);
+            meterTimer.Tick += delegate { UpdateMeter(); };
             FormClosed += delegate
             {
                 Application.RemoveMessageFilter(this);
+                meterTimer.Stop();
+                if (recorder != null) recorder.Cancel();
+                if (player != null) player.Stop();
                 StopFeed();
                 this.app.SetPreviewActive(false);
                 CloseCamera();
@@ -86,13 +114,16 @@ namespace SmartCamLight
 
             var content = new Backdrop { Dock = DockStyle.Fill };
             camLoaded = false;
+            audioLoaded = false;
+            voiceRows.Clear();
             camPage = BuildCameraPage();
-            pages = new[] { BuildLightPage(), camPage, BuildGeneralPage() };
+            pages = new[] { BuildLightPage(), camPage, BuildMicPage(), BuildGeneralPage() };
             foreach (var p in pages) { p.Visible = false; content.Controls.Add(p); }
 
             nav = new NavPane();
             nav.AddItem(G.Light, "Light");
             nav.AddItem(G.Camera, "Camera");
+            nav.AddItem(G.Mic, "Microphone");
             nav.AddItem(G.Settings, "General");
             nav.SelectedChanged += delegate { SelectPage(nav.SelectedIndex, true); };
 
@@ -102,6 +133,7 @@ namespace SmartCamLight
             ActiveControl = nav;   // keyboard focus starts on the navigation, not on the power button
 
             ReloadLight();
+            ReloadVoice();
             RefreshStatus();
             SyncPreview(true);   // a running preview carries over into the rebuilt pages
         }
@@ -293,6 +325,8 @@ namespace SmartCamLight
             nav.SelectedIndex = i;
             for (int j = 0; j < pages.Length; j++) pages[j].Visible = j == i;
             if (i == 1 && !camLoaded) LoadCameras();
+            if (i == MicPage) { if (!audioLoaded) LoadAudioDevices(); else LoadMicLevel(); meterTimer.Start(); }
+            else { meterTimer.Stop(); meter.Idle(); }
             pages[i].Relayout();
             if (animate) pages[i].PlayEntrance();
         }
@@ -595,6 +629,294 @@ namespace SmartCamLight
             ReadCameraValues();
         }
 
+        // ================= Microphone =================
+
+        static readonly Dictionary<string, string> PresetInfo = new Dictionary<string, string>
+        {
+            { "Natural", "A light touch for calls. Teams and Zoom also level your voice, so the compression stays gentle." },
+            { "Broadcast", "The classic radio sound: firm compression, with added warmth, presence and air." },
+            { "Warm radio", "The heaviest compression, extra low end and softer highs, for a close, intimate sound." },
+            { "Bright podcast", "Crisp and forward: lots of presence and air, with a lighter low end." },
+        };
+
+        // Signed numbers with a true minus sign, as Windows Settings shows them.
+        static string N(int v) { return v < 0 ? "−" + (-v) : v.ToString(); }
+        static string Db(int v) { return (v > 0 ? "+" : "") + N(v) + " dB"; }
+
+        ScrollPage BuildMicPage()
+        {
+            var p = new ScrollPage();
+            p.Add(Title("Microphone"), 0);
+
+            var main = p.Add(new Card(), 14);
+            tVoice = new Toggle(true);
+            tVoice.Toggled += delegate { app.SetVoiceOn(tVoice.Checked); };
+            rowVoice = main.Add(new SettingRow(G.Equalizer, "Voice effects", "", tVoice));
+            ddMic = new DropDown { Placeholder = "No microphone" };
+            ddMic.SelectionChanged += delegate
+            {
+                var d = ddMic.SelectedItem as AudioDevice;
+                if (d == null) return;
+                app.S.VoiceMic = d.Id; app.S.Save();
+                if (app.S.VoiceOn) app.RestartVoice();
+                LoadMicLevel();
+            };
+            main.Add(new SettingRow(G.Mic, "Microphone", "The microphone to clean up", ddMic));
+            ddOut = new DropDown { Placeholder = "VB-CABLE not installed" };
+            ddOut.SelectionChanged += delegate
+            {
+                var d = ddOut.SelectedItem as AudioDevice;
+                if (d == null) return;
+                app.S.VoiceOut = d.Id; app.S.Save();
+                if (app.S.VoiceOn) app.RestartVoice();
+            };
+            main.Add(new SettingRow(G.Speaker, "Send to",
+                "Choose CABLE Input here, then CABLE Output as the microphone in Teams, Zoom or Discord.", ddOut));
+            var get = new FlatButton("Get VB-CABLE", null, false);
+            get.Click += delegate { Process.Start("https://vb-audio.com/Cable/"); };
+            rowCable = main.Add(new OptionalRow(G.Download, "Install VB-CABLE",
+                "Other apps hear the effects through VB-CABLE, a free virtual microphone. Use the ARM64 driver on Snapdragon PCs, then restart.", get));
+            meter = main.Add(new LevelMeter());
+
+            p.Add(Section("Microphone level"), 24);
+            var lv = p.Add(new Card(), 8);
+            rowMicLevel = lv.Add(new SliderRow(G.Mic, "Windows input level", 0, 100, 1, false));
+            rowMicLevel.Format = v => v + "%";
+            rowMicLevel.Slider.ValueChanged += delegate
+            {
+                if (!loading && micLevelId != null && !Program.Preview) Audio.SetLevel(micLevelId, rowMicLevel.Slider.Value);
+            };
+            tMute = new Toggle(true);
+            tMute.Toggled += delegate { if (micLevelId != null && !Program.Preview) Audio.SetMute(micLevelId, tMute.Checked); };
+            lv.Add(new SettingRow(G.MicOff, "Mute", "Silences this microphone for every app", tMute));
+            lv.Add(new SettingRow(G.Info, "Gain knob",
+                "On a Yeti, the gain knob on the front sets the real recording level. Aim for input peaks in the green band, between −18 and −6 dB.", null));
+
+            p.Add(Section("Test your voice"), 24);
+            var test = p.Add(new Card(), 8);
+            rowTest = test.Add(new SettingRow(G.Record, "Record a test", "", null));
+            var buttons = test.Add(new ChipsRow("Clip"));
+            btnRecord = buttons.AddChip("Record " + TestSeconds + " s");
+            btnRecord.Click += delegate { ToggleRecording(); };
+            btnPlayFx = buttons.AddChip("Play with effects");
+            btnPlayFx.Click += delegate { TogglePlayback(true, btnPlayFx); };
+            btnPlayDry = buttons.AddChip("Play original");
+            btnPlayDry.Click += delegate { TogglePlayback(false, btnPlayDry); };
+
+            p.Add(Section("Presets"), 24);
+            var pc = p.Add(new Card(), 8);
+            voicePresets = pc.Add(new ChipsRow("Sound"));
+            foreach (string name in VoiceParams.PresetNames)
+            {
+                string n = name;
+                voicePresets.AddChip(n).Click += delegate { app.SetVoicePreset(n); };
+            }
+            rowPresetInfo = pc.Add(new SettingRow(G.Info, "", "", null));
+
+            p.Add(Section("Tone"), 24);
+            var tone = p.Add(new Card(), 8);
+            VoiceSlider(tone, "Low cut", "LowCutHz", 0, 200, 10, v => v == 0 ? "Off" : "Below " + v + " Hz");
+            VoiceSlider(tone, "Bass", "BassDb", -6, 9, 1, v => Db(v) + " around " + app.S.Voice.BassHz + " Hz");
+            VoiceSlider(tone, "Mud", "MudDb", -8, 4, 1, v => Db(v) + " around " + app.S.Voice.MudHz + " Hz");
+            VoiceSlider(tone, "Presence", "PresenceDb", -6, 9, 1, v => Db(v) + " around " + (app.S.Voice.PresenceHz / 1000.0).ToString("0.#") + " kHz");
+            VoiceSlider(tone, "Air", "AirDb", -6, 9, 1, v => Db(v) + " above " + app.S.Voice.AirHz / 1000 + " kHz");
+
+            p.Add(Section("Dynamics"), 24);
+            var dyn = p.Add(new Card(), 8);
+            VoiceSlider(dyn, "Noise gate", "GateDb", VoiceParams.GateOff, -20, 1, v => v == VoiceParams.GateOff ? "Off" : "Quieter below " + N(v) + " dB");
+            VoiceSlider(dyn, "De-popper", "DePop", 0, 100, 5, v => v == 0 ? "Off" : v + "%");
+            VoiceSlider(dyn, "De-esser", "DeEssDb", 0, 12, 1, v => v == 0 ? "Off" : "Up to −" + v + " dB");
+            VoiceSlider(dyn, "Compressor threshold", "CompThresholdDb", -40, 0, 1, v => N(v) + " dB");
+            VoiceSlider(dyn, "Compressor ratio", "CompRatio10", 10, 100, 5, v => v == 10 ? "Off" : (v / 10.0).ToString("0.#") + ":1");
+            VoiceSlider(dyn, "Attack", "CompAttackMs", 1, 50, 1, v => v + " ms");
+            VoiceSlider(dyn, "Release", "CompReleaseMs", 20, 500, 10, v => v + " ms");
+            VoiceSlider(dyn, "Output level", "OutputDb", -12, 12, 1, Db);
+            VoiceSlider(dyn, "Limiter ceiling", "CeilingDb", -6, 0, 1, v => N(v) + " dB");
+            return p;
+        }
+
+        void VoiceSlider(Card c, string title, string field, int min, int max, int step, Func<int, string> format)
+        {
+            var r = c.Add(new SliderRow(null, title, min, max, step, false));
+            r.Format = format;
+            r.Tag2 = field;
+            r.Slider.ValueChanged += delegate
+            {
+                if (loading) return;
+                app.S.Voice.Set(field, r.Slider.Value);
+                app.VoiceParamsChanged();
+                UpdateVoicePresets();
+            };
+            voiceRows.Add(r);
+        }
+
+        public void ReloadVoice()
+        {
+            loading = true;
+            foreach (var r in voiceRows) r.Slider.Value = app.S.Voice.Get((string)r.Tag2);
+            loading = false;
+            foreach (var r in voiceRows) r.Invalidate();
+            UpdateVoicePresets();
+            RefreshVoice();
+            UpdateTestButtons();
+        }
+
+        void UpdateVoicePresets()
+        {
+            string current = app.S.Voice.PresetName();
+            foreach (var chip in voicePresets.Chips) chip.Selected = chip.Text == current;
+            string info;
+            if (current == null) rowPresetInfo.SetText("Custom", "Your own settings. Pick a preset to start again from it.");
+            else if (PresetInfo.TryGetValue(current, out info)) rowPresetInfo.SetText(current, info);
+        }
+
+        // The effects' state from the app: on or off, and any problem.
+        public void RefreshVoice()
+        {
+            if (tVoice.Checked != app.S.VoiceOn) { tVoice.SetInstant(app.S.VoiceOn); tVoice.Invalidate(); }
+            string desc = app.VoiceProblem;
+            if (desc == null)
+                desc = app.S.VoiceOn ? "On. Other apps hear the result when they use CABLE Output as their microphone."
+                    : "Cleans up your voice like Blue VO!CE and sends it to a virtual microphone for other apps.";
+            rowVoice.SetText("Voice effects", desc);
+            if (current == MicPage) pages[MicPage].Relayout();
+        }
+
+        public void AudioDevicesChanged() { if (audioLoaded) LoadAudioDevices(); }
+
+        void LoadAudioDevices()
+        {
+            audioLoaded = true;
+            List<AudioDevice> mics = Audio.List(true).FindAll(d => !d.IsCableOutput), outs = Audio.List(false);
+            ddMic.SetItems(mics.ConvertAll(d => (object)d), app.PickVoiceMic(mics));
+            ddOut.SetItems(outs.ConvertAll(d => (object)d), app.PickVoiceOut(outs));
+            rowCable.Shown = !outs.Exists(d => d.IsCableInput);
+            LoadMicLevel();
+            pages[MicPage].Relayout();
+        }
+
+        // Reads Windows' level and mute for the chosen microphone; they can change elsewhere.
+        void LoadMicLevel()
+        {
+            var d = ddMic.SelectedItem as AudioDevice;
+            micLevelId = d == null ? null : d.Id;
+            int pct = 0;
+            bool muted = false, ok = d != null && Audio.GetLevel(d.Id, out pct, out muted);
+            loading = true;
+            rowMicLevel.Slider.Value = pct;
+            tMute.SetInstant(muted);
+            loading = false;
+            rowMicLevel.Enabled = tMute.Enabled = ok;
+            rowMicLevel.Invalidate(); tMute.Invalidate();
+        }
+
+        void UpdateMeter()
+        {
+            if (recorder != null)
+            {
+                meter.Push(VoiceEngine.ToDb(recorder.TakePeak()), -100, 0, 0);
+                int left = TestSeconds - (int)(DateTime.UtcNow - recordStart).TotalSeconds;
+                rowTest.SetText("Recording…", "Speak as you would in a call. " + Math.Max(1, left) + " s left.");
+                return;
+            }
+            if (playing != null)
+            {
+                // Shows the levels the clip had at this point, measured when it was prepared.
+                int i = (int)((DateTime.UtcNow - playStart).TotalSeconds * Audio.Rate / TestClip.Block);
+                if (i >= 0 && i < playing.InDb.Length) meter.Push(playing.InDb[i], playing.OutDb[i], playing.CompDb[i], playing.DeEssDb[i]);
+                return;
+            }
+            var v = app.Voice;
+            if (v == null) { meter.Idle(); return; }
+            float a, b, c, e;
+            v.TakeMeters(out a, out b, out c, out e);
+            meter.Push(a, b, c, e);
+        }
+
+        void ToggleRecording()
+        {
+            if (recorder != null) { recorder.Cancel(); return; }
+            if (player != null) player.Stop();
+            var d = ddMic.SelectedItem as AudioDevice;
+            if (d == null) { rowTest.SetText("Record a test", "No microphone found."); return; }
+            clip = null;
+            recordStart = DateTime.UtcNow;
+            ClipRecorder rec = null;
+            rec = new ClipRecorder(d.Id, TestSeconds, (result, error) => OnUi(delegate
+            {
+                if (recorder != rec) return;
+                recorder = null;
+                clip = result;
+                if (result != null) clipPeakDb = (int)Math.Round(VoiceEngine.ToDb(VoiceEngine.Peak(result, 0, result.Length)));
+                meter.Idle();
+                UpdateTestButtons(error);
+            }));
+            recorder = rec;
+            UpdateTestButtons();
+        }
+
+        void TogglePlayback(bool effects, FlatButton button)
+        {
+            if (player != null) { player.Stop(); return; }
+            if (clip == null || recorder != null) return;
+            TestClip prepared = TestClip.Make(clip, effects ? app.S.Voice : null);
+            ClipPlayer pl = null;
+            pl = new ClipPlayer(prepared.Samples, error => OnUi(delegate
+            {
+                if (player != pl) return;
+                player = null; playing = null; playingButton = null;
+                meter.Idle();
+                UpdateTestButtons(error);
+            }));
+            player = pl; playing = prepared; playingButton = button;
+            playStart = DateTime.UtcNow.AddMilliseconds(40);   // the output's own buffer delays the sound a little
+            UpdateTestButtons();
+        }
+
+        // Runs on the UI thread, unless the window has gone.
+        void OnUi(MethodInvoker a)
+        {
+            try { if (!IsDisposed && IsHandleCreated) BeginInvoke(a); } catch { }
+        }
+
+        void UpdateTestButtons() { UpdateTestButtons(null); }
+
+        void UpdateTestButtons(string error)
+        {
+            bool busy = recorder != null;
+            SetChip(btnRecord, busy ? "Stop" : clip != null ? "Record again" : "Record " + TestSeconds + " s", true);
+            SetChip(btnPlayFx, playingButton == btnPlayFx ? "Stop" : "Play with effects", clip != null && !busy && (player == null || playingButton == btnPlayFx));
+            SetChip(btnPlayDry, playingButton == btnPlayDry ? "Stop" : "Play original", clip != null && !busy && (player == null || playingButton == btnPlayDry));
+            btnRecord.Parent.PerformLayout();
+            if (current == MicPage) pages[MicPage].Relayout();
+            if (error != null) rowTest.SetText("Record a test", error);
+            else if (busy) { }
+            else if (player != null) rowTest.SetText("Playing", "Through " + DefaultOutputName() + ".");
+            else if (clip != null && clipPeakDb < -30)
+                // The compressor, gate and de-esser respond to level, so a very quiet clip hides most of what they do.
+                rowTest.SetText("Your clip is too quiet", "It peaks at " + N(clipPeakDb) + " dB, so most effects have little to work on. Turn up your mic's gain until your voice reaches the green band, then record again.");
+            else if (clip != null && clipPeakDb < -18)
+                rowTest.SetText("Your clip is a bit quiet", "It peaks at " + N(clipPeakDb) + " dB. For the full effect, turn up your mic's gain until your voice reaches the green band, then record again.");
+            else if (clip != null && clipPeakDb >= -1)
+                rowTest.SetText("Your clip is too loud", "It hits 0 dB, so it may sound distorted. Turn your mic's gain down a little and record again.");
+            else if (clip != null)
+                rowTest.SetText("Your test clip", "Play it with and without the effects. Change any setting and play it again to compare. It's never saved.");
+            else
+                rowTest.SetText("Record a test", "Record " + TestSeconds + " seconds, then play it back with and without the effects. The clip stays in memory and is never saved.");
+        }
+
+        static string DefaultOutputName()
+        {
+            AudioDevice d = Audio.Default(false);
+            return d == null ? "your speakers" : d.Name;
+        }
+
+        static void SetChip(FlatButton b, string text, bool enabled)
+        {
+            if (b.Text != text) { b.Text = text; b.Fit(); b.Height = Ui.Px(28); }
+            b.Enabled = enabled;
+        }
+
         // ================= General =================
 
         ScrollPage BuildGeneralPage()
@@ -608,9 +930,9 @@ namespace SmartCamLight
             tStartup.Toggled += delegate
             {
                 try { app.StartWithWindows = tStartup.Checked; }
-                catch (Exception ex) { MessageBox.Show(this, "Couldn't change the startup setting: " + ex.Message, "SmartCamLight"); }
+                catch (Exception ex) { MessageBox.Show(this, "Couldn't change the startup setting: " + ex.Message, Program.Name); }
             };
-            c1.Add(new SettingRow(G.Startup, "Start with Windows", "Run SmartCamLight quietly in the tray when you sign in", tStartup));
+            c1.Add(new SettingRow(G.Startup, "Start with Windows", "Run " + Program.Name + " quietly in the tray when you sign in", tStartup));
 
             p.Add(Section("Ignored apps"), 24);
             var c2 = p.Add(new Card(), 8);
@@ -622,7 +944,7 @@ namespace SmartCamLight
             p.Add(Section("About"), 24);
             var c3 = p.Add(new Card(), 8);
             string arch = RuntimeInformation.ProcessArchitecture.ToString().ToUpperInvariant();
-            c3.Add(new SettingRow(G.Info, "SmartCamLight 1.1", "Controls your Litra light and webcam without Logi Tune.  ·  " + arch + " build", null));
+            c3.Add(new SettingRow(G.Info, Program.Name + " 1.1", "Controls your Litra light, webcam and microphone without Logitech's apps.  ·  " + arch + " build\nBased on SmartCamLight by Alvaroer412", null));
             var open = new FlatButton("Open folder", null, false);
             open.Click += delegate
             {

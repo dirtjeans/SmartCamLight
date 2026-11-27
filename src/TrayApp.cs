@@ -5,18 +5,18 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace SmartCamLight
+namespace Illogic
 {
     class TrayApp : ApplicationContext
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string RunValue = "SmartCamLight";
+        const string RunValue = Program.Name;
 
         public readonly Settings S;
         readonly LitraManager litra = new LitraManager();
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu;
-        readonly ToolStripMenuItem miStatus, miPower, miSmart, miPresets, miPreview;
+        readonly ToolStripMenuItem miStatus, miPower, miSmart, miPresets, miPreview, miVoice, miVoicePresets;
         readonly MenuSlider msBright, msTemp;
         readonly System.Windows.Forms.Timer pollTimer, refreshTimer, debounceTimer, camApplyTimer, saveTimer, themeTimer;
         readonly DeviceChangeWindow devWin;
@@ -65,6 +65,13 @@ namespace SmartCamLight
                 }) { ShortcutKeyDisplayString = k + " K" });
             }
             miPreview = new ToolStripMenuItem("Camera preview", null, delegate { TogglePreview(); });
+            miVoice = new ToolStripMenuItem("Voice effects", null, delegate { SetVoiceOn(!S.VoiceOn); });
+            miVoicePresets = new ToolStripMenuItem("Voice preset");
+            foreach (string name in VoiceParams.PresetNames)
+            {
+                string n = name;
+                miVoicePresets.DropDownItems.Add(new ToolStripMenuItem(n, null, delegate { SetVoicePreset(n); }));
+            }
 
             menu.Items.Add(miStatus);
             menu.Items.Add(new ToolStripSeparator());
@@ -74,6 +81,9 @@ namespace SmartCamLight
             menu.Items.Add(new MenuSliderItem(msBright));
             menu.Items.Add(new MenuSliderItem(msTemp));
             menu.Items.Add(miPresets);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miVoice);
+            menu.Items.Add(miVoicePresets);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(miPreview);
             menu.Items.Add(new ToolStripMenuItem("Settings…", null, delegate { ShowSettings(); }));
@@ -86,7 +96,7 @@ namespace SmartCamLight
             saveTimer = new System.Windows.Forms.Timer { Interval = 500 };
             saveTimer.Tick += delegate { saveTimer.Stop(); S.Save(); };
 
-            tray = new NotifyIcon { ContextMenuStrip = menu, Text = "SmartCamLight", Visible = true };
+            tray = new NotifyIcon { ContextMenuStrip = menu, Text = Program.Name, Visible = true };
             tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowSettings(); };
 
             // Initial state
@@ -99,6 +109,8 @@ namespace SmartCamLight
             SetPower(S.SmartActivation ? cameraInUse : S.LightOn);
             lastCamList = CameraListKey();
             ApplyCameraSettings();
+            lastAudioList = AudioListKey();
+            if (S.VoiceOn) RestartVoice();
 
             pollTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             pollTimer.Tick += delegate { Poll(); };
@@ -135,7 +147,7 @@ namespace SmartCamLight
             if (S.FirstRun && !Program.Preview)
             {
                 S.Save();
-                tray.ShowBalloonTip(4000, "SmartCamLight is running", "It lives in the system tray. Click the icon for settings.", ToolTipIcon.Info);
+                tray.ShowBalloonTip(4000, Program.Name + " is running", "It lives in the system tray. Click the icon for settings.", ToolTipIcon.Info);
             }
             if (showSettings) ShowSettings();
         }
@@ -145,11 +157,11 @@ namespace SmartCamLight
         List<string> FilteredApps()
         {
             var ignore = S.IgnoreSet();
-            ignore.Add("SmartCamLight");
+            ignore.Add(Program.Name);
             ignore.Add(ownProcess);   // whatever this build's exe is called
             var list = CameraUsage.GetActiveApps();
             list.RemoveAll(a => ignore.Contains(a));
-            if (previewActive) list.Add("SmartCamLight preview");
+            if (previewActive) list.Add(Program.Name + " preview");
             list.Sort(StringComparer.OrdinalIgnoreCase);
             return list;
         }
@@ -264,6 +276,15 @@ namespace SmartCamLight
                     ApplyCameraSettings();
                     if (form != null) form.CameraListChanged();
                 }
+                string audio = AudioListKey();
+                if (audio != lastAudioList)
+                {
+                    lastAudioList = audio;
+                    Log.Write("Sound devices changed");
+                    if (S.VoiceOn) RestartVoice();     // picks up a newly installed VB-CABLE or a reconnected mic
+                    if (form != null) form.AudioDevicesChanged();
+                }
+                else if (S.VoiceOn && voice == null) RestartVoice();
                 UpdateUi();
             }
             catch (Exception ex) { Log.Write("CheckDevices: " + ex); }
@@ -291,6 +312,101 @@ namespace SmartCamLight
                     if (cam != null) cam.Apply(S.CamValues);
             }
             catch (Exception ex) { Log.Write("ApplyCameraSettings: " + ex.Message); }
+        }
+
+        // ---------- Voice effects ----------
+
+        VoiceEngine voice;
+        string voiceError, lastAudioList = "";
+
+        // The running engine (for the meters), or null.
+        public VoiceEngine Voice { get { return voice; } }
+
+        // Why the effects aren't sending, or null when all is well.
+        public string VoiceProblem { get { return voiceError; } }
+
+        static string AudioListKey()
+        {
+            var names = new List<string>();
+            foreach (var d in Audio.List(true)) names.Add(d.Id);
+            foreach (var d in Audio.List(false)) names.Add(d.Id);
+            return string.Join("|", names);
+        }
+
+        // Virtual microphones: recording from one of these would feed the effects back into themselves
+        // or into another voice app.
+        public static bool IsVirtualMic(AudioDevice d)
+        {
+            return d.IsCableOutput || d.Name.IndexOf("Voicemod", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                d.Name.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // The saved microphone; otherwise Windows' default one, a Yeti, or the first real microphone.
+        public AudioDevice PickVoiceMic(List<AudioDevice> mics)
+        {
+            foreach (var d in mics) if (d.Id == S.VoiceMic) return d;
+            AudioDevice def = Audio.Default(true);
+            if (def != null && !IsVirtualMic(def) && mics.Contains(def)) return def;
+            foreach (var d in mics) if (!IsVirtualMic(d) && d.Name.IndexOf("Yeti", StringComparison.OrdinalIgnoreCase) >= 0) return d;
+            foreach (var d in mics) if (!IsVirtualMic(d)) return d;
+            return null;
+        }
+
+        // The saved output; otherwise VB-CABLE's input, or null when VB-CABLE isn't installed.
+        public AudioDevice PickVoiceOut(List<AudioDevice> outs)
+        {
+            foreach (var d in outs) if (d.Id == S.VoiceOut) return d;
+            foreach (var d in outs) if (d.IsCableInput) return d;
+            return null;
+        }
+
+        public void SetVoiceOn(bool on)
+        {
+            S.VoiceOn = on;
+            S.Save();
+            RestartVoice();
+        }
+
+        public void SetVoicePreset(string name)
+        {
+            S.Voice = VoiceParams.Preset(name);
+            VoiceParamsChanged();
+            if (form != null) form.ReloadVoice();
+        }
+
+        // A voice setting changed: the running effects follow at once.
+        public void VoiceParamsChanged()
+        {
+            if (voice != null) voice.SetParams(S.Voice);
+            SaveSoon();
+            UpdateUi();
+        }
+
+        // (Re)starts the effects with the chosen devices, or stops them when they're off.
+        public void RestartVoice()
+        {
+            if (voice != null) { voice.Stop(); voice = null; }
+            voiceError = null;
+            if (S.VoiceOn)
+            {
+                AudioDevice mic = PickVoiceMic(Audio.List(true)), output = PickVoiceOut(Audio.List(false));
+                // Without somewhere to send the result there's no point keeping the microphone open.
+                if (mic == null) voiceError = "No microphone found.";
+                else if (output == null) voiceError = "Install VB-CABLE so other apps can hear the effects. Until then, try them with Test your voice.";
+                else
+                {
+                    var engine = new VoiceEngine(mic.Id, output.Id, S.Voice);
+                    engine.Failed += msg =>
+                    {
+                        try { invoker.BeginInvoke((MethodInvoker)delegate { if (voice == engine) { voice.Stop(); voice = null; voiceError = msg; UpdateUi(); } }); }
+                        catch { }
+                    };
+                    voice = engine;
+                    voice.Start();
+                    Log.Write("Voice effects: " + mic.Name + " -> " + output.Name);
+                }
+            }
+            UpdateUi();
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -362,8 +478,11 @@ namespace SmartCamLight
             foreach (ToolStripMenuItem p in miPresets.DropDownItems)
                 p.Checked = p.ShortcutKeyDisplayString == S.TemperatureK + " K";
             miPreview.Checked = form != null && !form.IsDisposed && form.PreviewOn;
+            miVoice.Checked = S.VoiceOn;
+            string voicePreset = S.Voice.PresetName();
+            foreach (ToolStripMenuItem p in miVoicePresets.DropDownItems) p.Checked = p.Text == voicePreset;
 
-            string tip = "SmartCamLight – " + StatusText();
+            string tip = Program.Name + " – " + StatusText();
             tray.Text = tip.Length > 63 ? tip.Substring(0, 60) + "…" : tip;
 
             string iconKey = lightOn + "|" + cameraInUse + "|" + LightConnected;
@@ -375,7 +494,7 @@ namespace SmartCamLight
                 tray.Icon = currentIcon;
                 if (old != null) old.Dispose();
             }
-            if (form != null && !form.IsDisposed) form.RefreshStatus();
+            if (form != null && !form.IsDisposed) { form.RefreshStatus(); form.RefreshVoice(); }
         }
 
         public void ShowSettings()
@@ -403,6 +522,7 @@ namespace SmartCamLight
             pollTimer.Stop(); refreshTimer.Stop();
             saveTimer.Stop(); S.Save();
             SensorMonitor.Stop();
+            if (voice != null) { voice.Stop(); voice = null; }
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             themeTimer.Stop();
@@ -422,7 +542,7 @@ namespace SmartCamLight
         public DeviceChangeWindow(Action onChange)
         {
             this.onChange = onChange;
-            CreateHandle(new CreateParams { Caption = "SmartCamLightDeviceWatcher" });
+            CreateHandle(new CreateParams { Caption = Program.Name + "DeviceWatcher" });
         }
         protected override void WndProc(ref Message m)
         {

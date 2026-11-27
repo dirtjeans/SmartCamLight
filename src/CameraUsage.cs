@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
 
-namespace SmartCamLight
+namespace Illogic
 {
     // Answers "which apps are using a camera right now?".
     static class CameraUsage

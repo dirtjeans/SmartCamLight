@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
-namespace SmartCamLight
+namespace Illogic
 {
     interface IAutoHeight { int MeasureHeight(int width); }
 
@@ -888,6 +888,82 @@ namespace SmartCamLight
             Ui.DrawText(g, title, Ui.Body, Ui.Text, new Rectangle(TextLeft, y, tw, th + 2), TextFormatFlags.Default);
             if (dh > 0)
                 Ui.DrawText(g, desc, Ui.Small, Ui.Text2, new Rectangle(TextLeft, y + th + Ui.Px(2), tw, dh + 2), TextFormatFlags.WordBreak);
+        }
+    }
+
+    // A setting row that can be hidden: the card then collapses it.
+    class OptionalRow : SettingRow, IAutoHeight
+    {
+        public bool Shown = true;
+        public OptionalRow(string glyph, string title, string desc, Control accessory) : base(glyph, title, desc, accessory) { }
+        public new int MeasureHeight(int width) { return Shown ? base.MeasureHeight(width) : 0; }
+    }
+
+    // Live level meters for the Microphone page: input and output peaks in dBFS, which fall back
+    // smoothly, and the compressor's and de-esser's current reductions.
+    class LevelMeter : UiControl, IAutoHeight
+    {
+        const float Floor = -60;
+        float inDb = Floor, outDb = Floor, compDb, deEssDb;
+        bool live;
+        int x0, x1;
+
+        // Called about 30 times a second while there is sound to show.
+        public void Push(float inPeakDb, float outPeakDb, float comp, float deEss)
+        {
+            live = true;
+            inDb = Math.Max(Math.Max(Floor, inPeakDb), inDb - 1.2f);
+            outDb = Math.Max(Math.Max(Floor, outPeakDb), outDb - 1.2f);
+            compDb = Math.Max(comp, compDb - 0.4f);
+            deEssDb = Math.Max(deEss, deEssDb - 0.4f);
+            Invalidate();
+        }
+
+        public void Idle()
+        {
+            if (!live) return;
+            live = false;
+            inDb = outDb = Floor; compDb = deEssDb = 0;
+            Invalidate();
+        }
+
+        static int Pad { get { return Card.RowPad; } }
+        static int TextX { get { return Pad + Ui.Px(40); } }
+
+        public int MeasureHeight(int width) { return Ui.Px(112); }
+
+        float X(float db) { return x0 + (Math.Max(Floor, Math.Min(0, db)) - Floor) / -Floor * (x1 - x0); }
+
+        protected override void Draw(Graphics g)
+        {
+            x0 = TextX + Ui.Px(72);
+            x1 = Width - Pad - Ui.Px(64);
+            Ui.Glyph(g, G.Volume, Ui.Icon, Ui.Text, new Rectangle(Pad, Ui.Px(12), Ui.Px(20), Ui.Px(24)));
+            Bar(g, "Input", inDb, Ui.Px(12), true);
+            Bar(g, "Output", outDb, Ui.Px(44), false);
+            string info = !live ? "Levels show while the effects run, and during a test."
+                : "Compressor  " + Cut(compDb) + "      De-esser  " + Cut(deEssDb);
+            Ui.DrawText(g, info, Ui.Small, Ui.Text2, new Rectangle(TextX, Ui.Px(76), Width - TextX - Pad, Ui.Px(24)), TextFormatFlags.VerticalCenter);
+        }
+
+        static string Cut(float db) { return db < 0.05f ? "0 dB" : "−" + db.ToString("0.0") + " dB"; }
+
+        void Bar(Graphics g, string label, float db, int y, bool target)
+        {
+            int h = Ui.Px(24);
+            Ui.DrawText(g, label, Ui.Body, Ui.Text, new Rectangle(TextX, y, x0 - TextX, h), TextFormatFlags.VerticalCenter);
+            float th = Ui.Px(6), cy = y + h / 2f;
+            Ui.FillRound(g, Ui.Rail, new RectangleF(x0, cy - th / 2, x1 - x0, th), th / 2);
+            if (target)
+            {
+                // The range to aim the microphone's gain for: peaks between -18 and -6 dBFS.
+                float a = X(-18), b = X(-6);
+                Ui.FillRound(g, Color.FromArgb(90, Ui.Green), new RectangleF(a, cy - th / 2, b - a, th), th / 2);
+            }
+            if (live && db > Floor)
+                Ui.FillRound(g, db > -3 ? Ui.Red : Ui.Accent, new RectangleF(x0, cy - th / 2, Math.Max(th, X(db) - x0), th), th / 2);
+            string v = !live || db <= Floor ? "–" : db.ToString("0") + " dB";
+            Ui.DrawText(g, v, Ui.Body, Ui.Text2, new Rectangle(x1, y, Width - Pad - x1, h), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
         }
     }
 

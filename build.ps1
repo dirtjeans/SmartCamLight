@@ -1,8 +1,8 @@
-# Builds SmartCamLight.
+# Builds Illogic.
 #
-#   .\build.ps1                    bin\SmartCamLight.exe        (AnyCPU, C# compiler that ships with Windows)
-#   .\build.ps1 -Platform arm64    bin\SmartCamLight-arm64.exe  (native Windows on ARM)
-#   .\build.ps1 -Platform x64      bin\SmartCamLight-x64.exe
+#   .\build.ps1                    bin\Illogic.exe              (AnyCPU, C# compiler that ships with Windows)
+#   .\build.ps1 -Platform arm64    bin\Illogic-arm64.exe        (native Windows on ARM)
+#   .\build.ps1 -Platform x64      bin\Illogic-x64.exe
 #
 # Every variant runs on the .NET Framework that is part of Windows, so there is no runtime to install.
 # The AnyCPU build needs nothing but Windows; on ARM devices Windows runs it under x64 emulation.
@@ -62,11 +62,11 @@ $ico = Join-Path $src 'app.ico'
 $libs = 'mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll'
 
 if ($Platform -eq 'anycpu') {
-    $out = Join-Path $bin 'SmartCamLight.exe'
+    $out = Join-Path $bin 'Illogic.exe'
     $compiler = @(Join-Path $net 'Framework64\v4.0.30319\csc.exe')
     $options = @('/platform:anycpu') + ($libs | Select-Object -Skip 1 | ForEach-Object { "/r:$_" })
 } else {
-    $out = Join-Path $bin "SmartCamLight-$Platform.exe"
+    $out = Join-Path $bin "Illogic-$Platform.exe"
     $compiler = @(Find-Roslyn)
     $refs = Find-References
     # /langversion:5 keeps the sources buildable with the compiler that ships with Windows.

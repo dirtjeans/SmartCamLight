@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace SmartCamLight
+namespace Illogic
 {
     // Talks to Logitech Litra Glow / Litra Beam over raw HID (no Logi Tune needed).
     class LitraDevice : IDisposable

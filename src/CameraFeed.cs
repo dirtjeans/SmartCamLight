@@ -5,7 +5,7 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace SmartCamLight
+namespace Illogic
 {
     // Live frames from a camera, for the preview in the settings window.
     //

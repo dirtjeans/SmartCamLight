@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace SmartCamLight
+namespace Illogic
 {
     // Uses Media Foundation's sensor activity monitor (Windows 10 2004+ / Windows 11).
     // Windows pushes a report whenever any process starts or stops streaming from a camera.

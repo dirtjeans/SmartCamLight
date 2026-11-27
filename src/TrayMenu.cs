@@ -3,7 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
-namespace SmartCamLight
+namespace Illogic
 {
     // A slider row for the tray menu, in the style of the Windows 11 quick settings: label and
     // value on one line, the slider below. It is a real child control hosted in the menu, so a
