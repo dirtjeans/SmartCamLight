@@ -1032,12 +1032,23 @@ namespace Illogic
 
         public ChipsRow(string label) { this.label = label; }
 
-        public FlatButton AddChip(string text)
+        public FlatButton AddChip(string text) { return AddChip(text, null); }
+
+        public FlatButton AddChip(string text, string glyph)
         {
-            var b = new FlatButton(text, null, false);
+            var b = new FlatButton(text, glyph, false);
             b.Height = Ui.Px(28);
             Chips.Add(b); Controls.Add(b);
             return b;
+        }
+
+        // Removes every chip (the caller adds the new set and lays the page out again).
+        public void ClearChips()
+        {
+            var old = new List<FlatButton>(Chips);
+            Chips.Clear();
+            foreach (var c in old) Controls.Remove(c);
+            Ui.DisposeLater(this, old);
         }
 
         static int Left0 { get { return Card.RowPad + Ui.Px(40); } }
@@ -1108,6 +1119,123 @@ namespace Illogic
             if (glyph != null) Ui.Glyph(g, glyph, Ui.Icon, Ui.Text, new Rectangle(Pad, y, Ui.Px(20), th));
             Ui.DrawText(g, title, Ui.Body, Ui.Text, new Rectangle(TextLeft, y, w, th + 2), TextFormatFlags.Default);
             Ui.DrawText(g, desc, Ui.Small, Ui.Text2, new Rectangle(TextLeft, y + th + Ui.Px(2), w, Ui.Px(80)), TextFormatFlags.WordBreak);
+        }
+    }
+
+    // A small form inside a card: a title, a short note, an optional name box and switch, and a
+    // row of buttons. It takes no space while closed. Enter in the box raises Submit, Esc Cancel.
+    class EditorRow : UiControl, IAutoHeight
+    {
+        string glyph, title = "", note = "", switchText;
+        bool open, hasInput, hasSwitch;   // own flags: Visible reads false while the page is hidden
+        public readonly InputBox Input = new InputBox();
+        public readonly Toggle Switch = new Toggle();
+        readonly List<FlatButton> buttons = new List<FlatButton>();
+        public event Action Submit, Cancel;
+
+        public EditorRow()
+        {
+            Input.Visible = Switch.Visible = false;
+            Controls.Add(Input);
+            Controls.Add(Switch);
+            Input.Box.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode != Keys.Enter && e.KeyCode != Keys.Escape) return;
+                e.SuppressKeyPress = true;   // no beep
+                Action a = e.KeyCode == Keys.Enter ? Submit : Cancel;
+                if (a != null) a();
+            };
+        }
+
+        public bool IsOpen { get { return open; } }
+        public bool HasSwitch { get { return hasSwitch; } }
+
+        // switchLabel null: no switch. The buttons are laid out left to right.
+        public void Open(string newGlyph, string newTitle, string newNote, bool withInput, string switchLabel, params FlatButton[] newButtons)
+        {
+            glyph = newGlyph; title = newTitle; note = newNote ?? ""; switchText = switchLabel;
+            SetButtons(newButtons);
+            hasInput = withInput;
+            hasSwitch = switchLabel != null;
+            Input.Visible = hasInput;
+            Switch.Visible = hasSwitch;
+            open = true;
+            PerformLayout();
+            Invalidate();
+        }
+
+        public void SetNote(string newNote) { note = newNote ?? ""; Invalidate(); }
+
+        public void Close()
+        {
+            open = hasInput = hasSwitch = false;
+            SetButtons(new FlatButton[0]);
+            Input.Visible = Switch.Visible = false;
+        }
+
+        // Buttons are often replaced from inside their own Click handler, so the old ones are
+        // only disposed after it returns.
+        void SetButtons(FlatButton[] newButtons)
+        {
+            var old = new List<FlatButton>(buttons);
+            buttons.Clear();
+            foreach (var b in old) { b.Visible = false; Controls.Remove(b); }
+            Ui.DisposeLater(this, old);
+            foreach (var b in newButtons) { buttons.Add(b); Controls.Add(b); }
+        }
+
+        static int Pad { get { return Card.RowPad; } }
+        static int TextLeft { get { return Pad + Ui.Px(40); } }
+        static int Gap { get { return Ui.Px(12); } }
+
+        int TitleH { get { return Ui.Measure(title, Ui.Body, 0, false).Height; } }
+        int NoteH(int width) { return note.Length == 0 ? 0 : Ui.Px(2) + Ui.Measure(note, Ui.Small, width - TextLeft - Pad, true).Height; }
+
+        // Places the parts from the top; returns the height they need.
+        int Flow(int width, bool place)
+        {
+            int y = Ui.Px(14) + TitleH + NoteH(width) + Gap;
+            if (hasInput)
+            {
+                if (place) Input.SetBounds(TextLeft, y, Math.Min(Ui.Px(360), width - TextLeft - Pad), Input.Height);
+                y += Input.Height + Gap;
+            }
+            if (hasSwitch)
+            {
+                if (place) Switch.Location = new Point(TextLeft - Toggle.Inset, y);
+                y += Switch.Height + Gap;
+            }
+            int x = TextLeft, h = 0;
+            foreach (var b in buttons)
+            {
+                if (place) b.Location = new Point(x, y);
+                x += b.Width + Ui.Px(8);
+                h = Math.Max(h, b.Height);
+            }
+            return y + h + Ui.Px(16);
+        }
+
+        public int MeasureHeight(int width) { return open ? Flow(width, false) : 0; }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            if (open) Flow(Width, true);
+            base.OnLayout(e);
+        }
+
+        protected override void Draw(Graphics g)
+        {
+            if (!open) return;
+            int y = Ui.Px(14), th = TitleH, w = Width - TextLeft - Pad;
+            if (glyph != null) Ui.Glyph(g, glyph, Ui.Icon, Ui.Text, new Rectangle(Pad, y, Ui.Px(20), th));
+            Ui.DrawText(g, title, Ui.Body, Ui.Text, new Rectangle(TextLeft, y, w, th + 2), TextFormatFlags.EndEllipsis);
+            if (note.Length > 0)
+                Ui.DrawText(g, note, Ui.Small, Ui.Text2, new Rectangle(TextLeft, y + th + Ui.Px(2), w, NoteH(Width) + 2), TextFormatFlags.WordBreak);
+            if (hasSwitch)
+            {
+                int x = Switch.Right + Ui.Px(8);
+                Ui.DrawText(g, switchText, Ui.Body, Ui.Text, new Rectangle(x, Switch.Top, Width - x - Pad, Switch.Height), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
         }
     }
 

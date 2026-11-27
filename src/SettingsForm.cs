@@ -20,9 +20,11 @@ namespace Illogic
         HeroCard hero;
         SliderRow rowBright, rowTemp, rowDelay;
         ChipsRow presets;
+        FlatButton presetEdit;
+        EditorRow presetEditor;
+        int editing = -1;            // the preset open in the editor: an index, NewPreset, or -1
+        const int NewPreset = -2;
         Toggle tSmart;
-        public static readonly int[] PresetK = { 2700, 3500, 4500, 5600, 6500 };
-        public static readonly string[] PresetNames = { "Warm", "Soft", "Neutral", "Daylight", "Cool" };
 
         // Camera page
         ScrollPage camPage;
@@ -55,6 +57,11 @@ namespace Illogic
         FlatButton playingButton;
         DateTime recordStart, playStart;
         const int TestSeconds = 5;
+        // Devices page: rebuilt when devices come or go, otherwise only its values are updated.
+        ScrollPage devPage;
+        string devLayout;
+        readonly List<KeyValuePair<int, Action<LogiDevice>>> devBindings = new List<KeyValuePair<int, Action<LogiDevice>>>();
+        const int DevicesPage = 3;
 
         // General page
         Toggle tStartup;
@@ -117,13 +124,15 @@ namespace Illogic
             audioLoaded = false;
             voiceRows.Clear();
             camPage = BuildCameraPage();
-            pages = new[] { BuildLightPage(), camPage, BuildMicPage(), BuildGeneralPage() };
+            devPage = BuildDevicesPage();
+            pages = new[] { BuildLightPage(), camPage, BuildMicPage(), devPage, BuildGeneralPage() };
             foreach (var p in pages) { p.Visible = false; content.Controls.Add(p); }
 
             nav = new NavPane();
             nav.AddItem(G.Light, "Light");
             nav.AddItem(G.Camera, "Camera");
             nav.AddItem(G.Mic, "Microphone");
+            nav.AddItem(G.Mouse, "Mouse & keyboard");
             nav.AddItem(G.Settings, "General");
             nav.SelectedChanged += delegate { SelectPage(nav.SelectedIndex, true); };
 
@@ -135,6 +144,7 @@ namespace Illogic
             ReloadLight();
             ReloadVoice();
             RefreshStatus();
+            DevicesChanged();
             SyncPreview(true);   // a running preview carries over into the rebuilt pages
         }
 
@@ -327,6 +337,7 @@ namespace Illogic
             if (i == 1 && !camLoaded) LoadCameras();
             if (i == MicPage) { if (!audioLoaded) LoadAudioDevices(); else LoadMicLevel(); meterTimer.Start(); }
             else { meterTimer.Stop(); meter.Idle(); }
+            if (i == DevicesPage) DevicesChanged();
             pages[i].Relayout();
             if (animate) pages[i].PlayEntrance();
         }
@@ -357,7 +368,7 @@ namespace Illogic
             {
                 if (loading) return;
                 app.SetBrightness(rowBright.Slider.Value);
-                UpdateHero();
+                UpdatePresets(); UpdateHero();
             };
 
             rowTemp = adj.Add(new SliderRow(G.Color, "Colour temperature", 2700, 6500, 100, false));
@@ -371,17 +382,12 @@ namespace Illogic
             };
 
             presets = adj.Add(new ChipsRow("Presets"));
-            for (int i = 0; i < PresetK.Length; i++)
-            {
-                int k = PresetK[i];
-                var chip = presets.AddChip(PresetNames[i]);
-                chip.Click += delegate
-                {
-                    app.SetTemperature(k);
-                    loading = true; rowTemp.Slider.Value = k; loading = false;
-                    rowTemp.Invalidate(); UpdatePresets(); UpdateHero();
-                };
-            }
+            presetEditor = adj.Add(new EditorRow());
+            presetEditor.Submit += SavePreset;
+            presetEditor.Cancel += ClosePresetEditor;
+            presetEditor.Switch.Toggled += delegate { UpdatePresetNote(); };
+            editing = -1;
+            FillPresets();
 
             p.Add(Section("Smart activation"), 24);
             var smart = p.Add(new Card(), 8);
@@ -412,9 +418,169 @@ namespace Illogic
             UpdatePresets(); UpdateHero();
         }
 
+        // ---------------- Presets ----------------
+
+        // One chip per preset, then "New preset" and "Edit". Click a chip to use it; right-click
+        // it to edit it.
+        void FillPresets()
+        {
+            presets.ClearChips();
+            List<LightPreset> list = app.S.Presets;
+            for (int i = 0; i < list.Count; i++)
+            {
+                int idx = i;
+                var chip = presets.AddChip(list[i].Name);
+                chip.Click += delegate
+                {
+                    app.ApplyPreset(idx);
+                    if (editing >= 0) EditPreset(idx);   // the open editor follows the chosen preset
+                };
+                chip.MouseUp += (s, e) => { if (e.Button == MouseButtons.Right) EditPreset(idx); };
+            }
+            var add = presets.AddChip("New preset", G.Add);
+            add.Enabled = list.Count < LightPreset.MaxCount;
+            add.Click += delegate { OpenNewPreset(); };
+            presetEdit = presets.AddChip("Edit", G.Edit);
+            presetEdit.Click += delegate { int t = EditTarget(); if (t >= 0) EditPreset(t); };
+            UpdatePresets();
+            if (pages != null) pages[0].Relayout();
+        }
+
+        // "Edit" changes the preset used last, even after the sliders moved: pick a preset,
+        // adjust the light, then save it back.
+        int EditTarget()
+        {
+            int t = app.LastPreset;
+            return t >= 0 ? t : app.ActivePreset();
+        }
+
         void UpdatePresets()
         {
-            for (int i = 0; i < presets.Chips.Count; i++) presets.Chips[i].Selected = PresetK[i] == app.S.TemperatureK;
+            int sel = editing >= 0 ? editing : app.ActivePreset();
+            int n = Math.Min(app.S.Presets.Count, presets.Chips.Count);
+            for (int i = 0; i < n; i++)
+                if (presets.Chips[i].Selected != (i == sel)) presets.Chips[i].Selected = i == sel;
+            if (presetEdit != null) presetEdit.Enabled = EditTarget() >= 0;
+            UpdatePresetNote();
+        }
+
+        FlatButton EditorButton(string text, bool primary, Action click)
+        {
+            var b = new FlatButton(text, null, primary);
+            b.Click += delegate { click(); };
+            return b;
+        }
+
+        void OpenNewPreset()
+        {
+            editing = NewPreset;
+            presetEditor.Open(G.Add, "New preset", null, true, "Include brightness",
+                EditorButton("Save", true, SavePreset), EditorButton("Cancel", false, ClosePresetEditor));
+            presetEditor.Switch.SetInstant(true);
+            string name = "My preset";
+            for (int n = 2; app.S.Presets.Exists(p => p.Name == name); n++) name = "My preset " + n;
+            ShowPresetEditor(name);
+        }
+
+        void EditPreset(int i)
+        {
+            if (i < 0 || i >= app.S.Presets.Count) return;
+            editing = i;
+            LightPreset p = app.S.Presets[i];
+            presetEditor.Open(G.Edit, "Edit \u201C" + p.Name + "\u201D", null, true, "Include brightness",
+                EditorButton("Save", true, SavePreset), EditorButton("Delete", false, delegate { ConfirmDelete(i); }),
+                EditorButton("Cancel", false, ClosePresetEditor));
+            presetEditor.Switch.SetInstant(p.Brightness >= 0);
+            ShowPresetEditor(p.Name);
+        }
+
+        void ConfirmDelete(int i)
+        {
+            var del = EditorButton("Delete", true, delegate { DeletePreset(i); });
+            presetEditor.Open(G.Edit, "Delete \u201C" + app.S.Presets[i].Name + "\u201D?", "You can't undo this.", false, null,
+                del, EditorButton("Cancel", false, delegate { EditPreset(i); }));
+            UpdatePresets();
+            pages[0].Relayout();
+            del.Focus();
+        }
+
+        void ShowPresetEditor(string name)
+        {
+            presetEditor.Input.Box.Text = name;
+            UpdatePresets();
+            pages[0].Relayout();
+            pages[0].EnsureVisible(presetEditor);
+            presetEditor.Input.Box.Focus();
+            presetEditor.Input.Box.SelectAll();
+        }
+
+        // What Save will store, in words. It follows the sliders while the editor is open.
+        void UpdatePresetNote()
+        {
+            if (presetEditor == null || !presetEditor.IsOpen || editing == -1 || !presetEditor.HasSwitch) return;
+            string now = presetEditor.Switch.Checked
+                ? app.S.BrightnessPct + "% · " + app.S.TemperatureK + " K"
+                : app.S.TemperatureK + " K. The brightness stays as it is when you use it";
+            string note = "Save keeps the light as you have it now: " + now + ".";
+            if (editing >= 0 && editing < app.S.Presets.Count)
+                note = "It's set to " + app.S.Presets[editing].Values + ". " + note;
+            int before = presetEditor.MeasureHeight(presetEditor.Width);
+            presetEditor.SetNote(note);
+            if (presetEditor.MeasureHeight(presetEditor.Width) != before) pages[0].Relayout();
+        }
+
+        void SavePreset()
+        {
+            if (!presetEditor.IsOpen || editing == -1 || !presetEditor.HasSwitch) return;
+            string name = LightPreset.CleanName(presetEditor.Input.Box.Text);
+            if (name.Length == 0)
+            {
+                presetEditor.SetNote("Give the preset a name first.");
+                presetEditor.Input.Box.Focus();
+                return;
+            }
+            var p = new LightPreset(name, presetEditor.Switch.Checked ? app.S.BrightnessPct : -1, app.S.TemperatureK);
+            List<LightPreset> list = app.S.Presets;
+            int idx;
+            if (editing >= 0 && editing < list.Count) { list[editing] = p; idx = editing; }
+            else if (list.Count < LightPreset.MaxCount) { list.Add(p); idx = list.Count - 1; }
+            else return;
+            app.LastPreset = idx;
+            CloseEditorOnly();
+            FillPresets();
+            app.PresetsChanged();
+        }
+
+        void DeletePreset(int i)
+        {
+            List<LightPreset> list = app.S.Presets;
+            if (i < 0 || i >= list.Count) return;
+            int last = app.LastPreset;
+            list.RemoveAt(i);
+            app.LastPreset = last == i ? -1 : last > i ? last - 1 : last;
+            CloseEditorOnly();
+            FillPresets();
+            app.PresetsChanged();
+        }
+
+        void ClosePresetEditor()
+        {
+            CloseEditorOnly();
+            UpdatePresets();
+            pages[0].Relayout();
+        }
+
+        void CloseEditorOnly()
+        {
+            editing = -1;
+            presetEditor.Close();
+        }
+
+        // From the tray menu's "Edit presets…".
+        public void ShowPresets()
+        {
+            SelectPage(0, false);
+            pages[0].EnsureVisible(presets);
         }
 
         void UpdateHero()
@@ -915,6 +1081,208 @@ namespace Illogic
         {
             if (b.Text != text) { b.Text = text; b.Fit(); b.Height = Ui.Px(28); }
             b.Enabled = enabled;
+        }
+
+        // ================= Mouse & keyboard =================
+
+        ScrollPage BuildDevicesPage()
+        {
+            var p = new ScrollPage();
+            p.Add(Title("Mouse & keyboard"), 0);
+            devLayout = null;
+            return p;
+        }
+
+        // The device list changed, or a device sent new values or battery levels.
+        public void DevicesChanged()
+        {
+            if (devPage == null || devPage.IsDisposed) return;
+            LogiManager logi = app.Logi;
+            List<LogiDevice> devs = logi.Devices;
+            string other = logi.OtherApp;
+            var key = new System.Text.StringBuilder((logi.ReceiverFound ? "R" : "-") + other);
+            foreach (var d in devs)
+                key.AppendFormat("|{0},{1},{2},{3},{4},{5},{6}{7}{8}{9},{10},{11}", d.Slot, d.Wpid, d.Ready, d.Protocol,
+                    d.DpiList != null ? d.DpiList.Length : 0, d.HasSmartShift, d.HasInvert, d.HasThumb, d.HasFnLock, d.KeysSupported, d.Name,
+                    d.LayoutNames != null ? string.Join("/", d.LayoutNames) : "");
+            if (key.ToString() != devLayout)
+            {
+                devLayout = key.ToString();
+                FillDevices(logi.ReceiverFound, devs, other);
+            }
+            else UpdateDevices(devs);
+        }
+
+        void Bind(int slot, Action<LogiDevice> update) { devBindings.Add(new KeyValuePair<int, Action<LogiDevice>>(slot, update)); }
+
+        void UpdateDevices(List<LogiDevice> devs)
+        {
+            loading = true;
+            try
+            {
+                foreach (var b in devBindings)
+                    foreach (var d in devs)
+                        if (d.Slot == b.Key) b.Value(d);
+            }
+            finally { loading = false; }
+        }
+
+        static string DeviceStatus(LogiDevice d)
+        {
+            if (!d.Online && !d.Ready) return "Asleep or turned off. Move it or press a key to wake it.";
+            if (d.Protocol == 1) return d.KindName + ". It's too old for " + Program.Name + " to change its settings.";
+            if (!d.Online) return d.KindName + " · asleep or off. Changes apply when it wakes.";
+            string s = d.KindName + (d.Battery >= 0 ? " · battery " + d.Battery + "%" : " · connected");
+            if (d.Charge == 1) s += ", charging";
+            else if (d.Charge == 2) s += ", charged";
+            if (d.Ready && !d.HasSettings) s += ". It has no settings to change.";
+            return s;
+        }
+
+        void FillDevices(bool receiverFound, List<LogiDevice> devs, string otherApp)
+        {
+            devBindings.Clear();
+            devPage.SuspendLayout();
+            devPage.ClearItems(1);
+            if (!receiverFound)
+                devPage.Add(new TextBlock("No Logitech Unifying receiver found. Plug it in, and your mouse and keyboard will show up here.",
+                    Ui.Body, Ui.Text2, 0, 0), 20);
+            else if (devs.Count == 0)
+                devPage.Add(new TextBlock("Nothing is paired with your Unifying receiver yet.", Ui.Body, Ui.Text2, 0, 0), 20);
+
+            bool first = true;
+            if (otherApp != null && devs.Count > 0)
+            {
+                // Logi Tune and Options+ put their own values back a moment after any change made here.
+                var warn = devPage.Add(new Card(), 14);
+                warn.Add(new SettingRow(G.Info, otherApp + " is running",
+                    "It sets most of these back a moment after you change them. To use them here, quit " + otherApp
+                    + (otherApp == "Logi Tune" ? ". Battery levels and Turn off keys still work." : ". Battery levels still work."), null));
+                first = false;
+            }
+            foreach (LogiDevice dev in devs)
+            {
+                var card = devPage.Add(new Card(), first ? 14 : 16);
+                first = false;
+                var head = card.Add(new SettingRow(dev.IsMouse ? G.Mouse : dev.IsKeyboard ? G.Keyboard : G.Info, dev.Name, DeviceStatus(dev), null));
+                Bind(dev.Slot, d => head.SetText(d.Name, DeviceStatus(d)));
+                if (dev.Ready && dev.Protocol >= 2) AddDeviceRows(card, dev);
+            }
+
+            if (devs.Count > 0)
+                devPage.Add(new TextBlock(Program.Preview
+                    ? "Preview mode: your changes are not sent to the mouse or keyboard."
+                    : "Your changes are saved. They're applied again whenever a device reconnects.",
+                    Ui.Small, Ui.Text3, 0, 0), 16);
+            devPage.ResumeLayout();
+            UpdateDevices(devs);
+            devPage.Relayout();
+        }
+
+        void SendDevice(LogiDevice dev, string key, int value)
+        {
+            if (loading) return;
+            app.Logi.Set(dev, key, value);
+            app.SaveSoon();
+        }
+
+        Toggle DeviceToggle(Card card, LogiDevice dev, string glyph, string title, string desc, string key, Func<LogiDevice, bool> get)
+        {
+            var t = new Toggle(true);
+            t.Toggled += delegate { SendDevice(dev, key, t.Checked ? 1 : 0); };
+            card.Add(new SettingRow(glyph, title, desc, t));
+            Bind(dev.Slot, d => { t.SetInstant(get(d)); t.Invalidate(); });
+            return t;
+        }
+
+        void AddDeviceRows(Card card, LogiDevice dev)
+        {
+            if (dev.DpiList != null)
+            {
+                // The slider walks the DPI values the mouse supports, whatever their spacing.
+                int[] dpis = dev.DpiList;
+                var row = card.Add(new SliderRow(G.Speed, "Pointer speed", 0, dpis.Length - 1, 1, false));
+                row.Format = v => dpis[Math.Max(0, Math.Min(dpis.Length - 1, v))] + " DPI";
+                row.Slider.ValueChanged += delegate { SendDevice(dev, LogiManager.KDpi, dpis[row.Slider.Value]); };
+                Bind(dev.Slot, d =>
+                {
+                    int best = 0;
+                    for (int i = 1; i < dpis.Length; i++) if (Math.Abs(dpis[i] - d.Dpi) < Math.Abs(dpis[best] - d.Dpi)) best = i;
+                    row.Slider.Value = best;
+                    row.Invalidate();
+                });
+            }
+
+            if (dev.HasSmartShift)
+            {
+                SliderRow sens = null;
+                var t = DeviceToggle(card, dev, G.Scroll, "SmartShift",
+                    "The wheel spins freely when you flick it fast. It clicks again as it slows down.", LogiManager.KShift, d => d.SmartShiftOn);
+                t.Toggled += delegate { sens.Enabled = t.Checked; };
+                // Higher sensitivity frees the wheel at a slower spin: a lower speed threshold.
+                sens = card.Add(new SliderRow(G.Sliders, "SmartShift sensitivity", 1, 50, 1, false));
+                sens.Format = v => v * 2 + "%";
+                sens.Slider.ValueChanged += delegate { SendDevice(dev, LogiManager.KThreshold, 51 - sens.Slider.Value); };
+                Bind(dev.Slot, d =>
+                {
+                    sens.Slider.Value = 51 - Math.Max(1, Math.Min(50, d.SmartShiftThreshold));
+                    sens.Enabled = d.SmartShiftOn;
+                    sens.Invalidate();
+                });
+            }
+
+            if (dev.HasInvert)
+                DeviceToggle(card, dev, G.Reverse, "Reverse scroll direction", "Scroll the other way with the main wheel.",
+                    LogiManager.KInvert, d => d.Inverted);
+            if (dev.HasThumb)
+                DeviceToggle(card, dev, G.Sideways, "Reverse thumb wheel", "Scroll sideways the other way with the thumb wheel.",
+                    LogiManager.KThumb, d => d.ThumbInverted);
+
+            if (dev.HasFnLock)
+                DeviceToggle(card, dev, G.Lock, "Fn lock", "When on, F1 to F12 work as normal function keys. Hold Fn to use the media keys.",
+                    LogiManager.KFnStandard, d => d.FnStandard);
+
+            if (dev.LayoutIds != null)
+            {
+                card.Add(new SettingRow(G.Globe, "Keyboard layout",
+                    "Sets the keys up for Windows or Mac. Each time the keyboard connects to this PC, " + Program.Name + " puts your choice back. Until you pick one, it uses Windows.",
+                    null));
+                var chips = card.Add(new ChipsRow("Layout"));
+                for (int i = 0; i < dev.LayoutIds.Length; i++)
+                {
+                    int id = dev.LayoutIds[i];
+                    var chip = chips.AddChip(dev.LayoutNames[i]);
+                    chip.Click += delegate
+                    {
+                        foreach (var c in chips.Chips) c.Selected = c == chip;
+                        SendDevice(dev, LogiManager.KLayout, id);
+                    };
+                    Bind(dev.Slot, d => chip.Selected = d.Layout == id);
+                }
+            }
+
+            if (dev.KeysSupported != 0)
+            {
+                card.Add(new SettingRow(G.Block, "Turn off keys", "The keys you pick do nothing when pressed.", null));
+                var chips = card.Add(new ChipsRow("Keys"));
+                for (int i = 0; i < LogiDevice.KeyBits.Length; i++)
+                {
+                    int bit = LogiDevice.KeyBits[i];
+                    if ((dev.KeysSupported & bit) == 0) continue;
+                    var chip = chips.AddChip(LogiDevice.KeyNames[i]);
+                    chip.Click += delegate
+                    {
+                        // Selected chips are the keys that are turned off.
+                        chip.Selected = !chip.Selected;
+                        int mask = 0;
+                        for (int j = 0; j < chips.Chips.Count; j++)
+                            if (chips.Chips[j].Selected) mask |= (int)chips.Chips[j].Tag;
+                        SendDevice(dev, LogiManager.KKeysOff, mask);
+                    };
+                    chip.Tag = bit;
+                    Bind(dev.Slot, d => chip.Selected = (d.KeysDisabled & bit) != 0);
+                }
+            }
         }
 
         // ================= General =================

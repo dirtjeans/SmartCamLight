@@ -14,6 +14,9 @@ namespace Illogic
 
         public readonly Settings S;
         readonly LitraManager litra = new LitraManager();
+        readonly LogiManager logi;
+        readonly List<ToolStripMenuItem> miDevices = new List<ToolStripMenuItem>();
+        readonly Dictionary<string, int> lastBattery = new Dictionary<string, int>();
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu;
         readonly ToolStripMenuItem miStatus, miPower, miSmart, miPresets, miPreview, miVoice, miVoicePresets;
@@ -36,6 +39,7 @@ namespace Illogic
         public List<string> CameraApps { get { return cameraApps; } }
         public string LightDescription { get { return litra.Description; } }
         public bool LightConnected { get { return litra.Count > 0; } }
+        public LogiManager Logi { get { return logi; } }
 
         public TrayApp(EventWaitHandle showEvent, bool showSettings)
         {
@@ -54,16 +58,7 @@ namespace Illogic
             msTemp.Gradient = new[] { Ui.Tint(2700), Ui.Tint(3650), Ui.Tint(4600), Ui.Tint(5550), Ui.Tint(6500) };
             msTemp.ValueChanged += delegate { SetTemperature(msTemp.Value); if (form != null) form.ReloadLight(); };
             miPresets = new ToolStripMenuItem("Presets");
-            for (int i = 0; i < SettingsForm.PresetK.Length; i++)
-            {
-                int k = SettingsForm.PresetK[i];
-                miPresets.DropDownItems.Add(new ToolStripMenuItem(SettingsForm.PresetNames[i], null, delegate
-                {
-                    SetTemperature(k);
-                    msTemp.Value = k;
-                    if (form != null) form.ReloadLight();
-                }) { ShortcutKeyDisplayString = k + " K" });
-            }
+            RebuildPresetMenu();
             miPreview = new ToolStripMenuItem("Camera preview", null, delegate { TogglePreview(); });
             miVoice = new ToolStripMenuItem("Voice effects", null, delegate { SetVoiceOn(!S.VoiceOn); });
             miVoicePresets = new ToolStripMenuItem("Voice preset");
@@ -90,7 +85,7 @@ namespace Illogic
             menu.Items.Add(new ToolStripMenuItem("Exit", null, delegate { Exit(); }));
             // Styled on every opening: the taskbar's monitor can have a different scale than the
             // settings window's, and the theme may have changed.
-            menu.Opening += delegate { MenuRenderer.Apply(menu, Ui.ScaleAt(Cursor.Position)); UpdateUi(); };
+            menu.Opening += delegate { UpdateUi(); MenuRenderer.Apply(menu, Ui.ScaleAt(Cursor.Position)); };
             MenuRenderer.Apply(menu, Ui.S);
 
             saveTimer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -111,6 +106,10 @@ namespace Illogic
             ApplyCameraSettings();
             lastAudioList = AudioListKey();
             if (S.VoiceOn) RestartVoice();
+
+            // Mouse and keyboard on the Unifying receiver: found and set up in the background.
+            logi = new LogiManager(S, invoker);
+            logi.Changed += OnLogiChanged;
 
             pollTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             pollTimer.Tick += delegate { Poll(); };
@@ -244,6 +243,66 @@ namespace Illogic
             SaveSoon();
         }
 
+        // ---------- Presets ----------
+
+        int lastPreset = -1;   // the preset applied or saved last: the one "Edit" changes
+
+        public int LastPreset
+        {
+            get { return lastPreset >= 0 && lastPreset < S.Presets.Count ? lastPreset : -1; }
+            set { lastPreset = value; }
+        }
+
+        public void ApplyPreset(int i)
+        {
+            if (i < 0 || i >= S.Presets.Count) return;
+            LightPreset p = S.Presets[i];
+            lastPreset = i;
+            if (p.Brightness >= 0) SetBrightness(p.Brightness);
+            SetTemperature(p.Kelvin);
+            if (form != null) form.ReloadLight();
+        }
+
+        // The preset that describes the light right now: the last one used if it still matches,
+        // otherwise the closest match (one that sets the brightness beats one that doesn't), or -1.
+        public int ActivePreset()
+        {
+            int last = LastPreset;
+            if (last >= 0 && S.Presets[last].Matches(S.BrightnessPct, S.TemperatureK)) return last;
+            int best = -1;
+            for (int i = 0; i < S.Presets.Count; i++)
+                if (S.Presets[i].Matches(S.BrightnessPct, S.TemperatureK) && (best < 0 || (S.Presets[best].Brightness < 0 && S.Presets[i].Brightness >= 0)))
+                    best = i;
+            return best;
+        }
+
+        // Called after the settings window added, changed or removed a preset.
+        public void PresetsChanged()
+        {
+            RebuildPresetMenu();
+            SaveSoon();
+        }
+
+        void RebuildPresetMenu()
+        {
+            var old = new List<ToolStripItem>();
+            foreach (ToolStripItem it in miPresets.DropDownItems) old.Add(it);
+            miPresets.DropDownItems.Clear();
+            foreach (var it in old) it.Dispose();
+            for (int i = 0; i < S.Presets.Count; i++)
+            {
+                int idx = i;
+                miPresets.DropDownItems.Add(new ToolStripMenuItem(S.Presets[i].Name.Replace("&", "&&"), null, delegate { ApplyPreset(idx); })
+                    { ShortcutKeyDisplayString = S.Presets[i].Values });
+            }
+            if (S.Presets.Count > 0) miPresets.DropDownItems.Add(new ToolStripSeparator());
+            miPresets.DropDownItems.Add(new ToolStripMenuItem("Edit presets…", null, delegate
+            {
+                ShowSettings();
+                if (form != null) form.ShowPresets();
+            }));
+        }
+
         public void SetSmart(bool on)
         {
             S.SmartActivation = on;
@@ -285,6 +344,7 @@ namespace Illogic
                     if (form != null) form.AudioDevicesChanged();
                 }
                 else if (S.VoiceOn && voice == null) RestartVoice();
+                logi.Rescan(force);   // reopens the receiver after it was plugged back in
                 UpdateUi();
             }
             catch (Exception ex) { Log.Write("CheckDevices: " + ex); }
@@ -409,6 +469,30 @@ namespace Illogic
             UpdateUi();
         }
 
+        // The worker found a device, lost one, or read new values or battery levels.
+        void OnLogiChanged()
+        {
+            foreach (var d in logi.Devices)
+            {
+                int before;
+                bool known = lastBattery.TryGetValue(d.Wpid, out before);
+                if (d.Battery >= 0) lastBattery[d.Wpid] = d.Battery;
+                if (known && before > 10 && d.Battery >= 0 && d.Battery <= 10 && d.Charge == 0)
+                    tray.ShowBalloonTip(5000, d.Name + " battery is low",
+                        "It has " + d.Battery + "% left. Charge it or change the batteries soon.", ToolTipIcon.Warning);
+            }
+            UpdateUi();
+            if (form != null && !form.IsDisposed) form.DevicesChanged();
+        }
+
+        // One line per paired mouse or keyboard, for the tray menu.
+        static string DeviceLine(LogiDevice d)
+        {
+            if (!d.Online) return d.Name + " · asleep or off";
+            if (d.Battery < 0) return d.Name;
+            return d.Name + " · " + d.Battery + "%" + (d.Charge == 1 ? ", charging" : d.Charge == 2 ? ", charged" : "");
+        }
+
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
             if (e.Mode != PowerModes.Resume) return;
@@ -475,15 +559,47 @@ namespace Illogic
             miSmart.Checked = S.SmartActivation;
             msBright.Value = S.BrightnessPct;
             msTemp.Value = S.TemperatureK;
-            foreach (ToolStripMenuItem p in miPresets.DropDownItems)
-                p.Checked = p.ShortcutKeyDisplayString == S.TemperatureK + " K";
+            int active = ActivePreset();
+            for (int i = 0; i < miPresets.DropDownItems.Count; i++)
+            {
+                var p = miPresets.DropDownItems[i] as ToolStripMenuItem;
+                if (p != null) p.Checked = i == active;
+            }
             miPreview.Checked = form != null && !form.IsDisposed && form.PreviewOn;
             miVoice.Checked = S.VoiceOn;
             string voicePreset = S.Voice.PresetName();
             foreach (ToolStripMenuItem p in miVoicePresets.DropDownItems) p.Checked = p.Text == voicePreset;
 
-            string tip = Program.Name + " – " + StatusText();
-            tray.Text = tip.Length > 63 ? tip.Substring(0, 60) + "…" : tip;
+            // Paired mouse and keyboard, with battery levels, under the status line.
+            List<LogiDevice> devs = logi != null ? logi.Devices : new List<LogiDevice>();
+            while (miDevices.Count > devs.Count)
+            {
+                menu.Items.Remove(miDevices[miDevices.Count - 1]);
+                miDevices.RemoveAt(miDevices.Count - 1);
+            }
+            while (miDevices.Count < devs.Count)
+            {
+                var mi = new ToolStripMenuItem("") { Enabled = false };
+                menu.Items.Insert(1 + miDevices.Count, mi);
+                miDevices.Add(mi);
+            }
+            var batteries = new List<string>();
+            for (int i = 0; i < devs.Count; i++)
+            {
+                miDevices[i].Text = DeviceLine(devs[i]);
+                if (devs[i].Online && devs[i].Battery >= 0) batteries.Add(devs[i].KindName + " " + devs[i].Battery + "%");
+            }
+
+            // A tray tooltip holds at most 63 characters. To make room for the battery line, the
+            // app name goes first, and only then is the status shortened.
+            string status = StatusText();
+            string tip = Program.Name + " – " + status;
+            string extra = batteries.Count > 0 ? "\n" + string.Join(" · ", batteries) : "";
+            if (extra.Length > 40) extra = "";
+            int room = 63 - extra.Length;
+            if (tip.Length > room) tip = status;
+            if (tip.Length > room) tip = tip.Substring(0, room - 1) + "…";
+            tray.Text = tip + extra;
 
             string iconKey = lightOn + "|" + cameraInUse + "|" + LightConnected;
             if (iconKey != lastIconKey)
@@ -531,6 +647,7 @@ namespace Illogic
             tray.Dispose();
             devWin.DestroyHandle();
             litra.Dispose();
+            logi.Dispose();
             ExitThread();
         }
     }
