@@ -32,6 +32,12 @@ namespace SmartCamLight
         readonly List<SliderRow> camRows = new List<SliderRow>();
         const int CamFixedItems = 2;
 
+        // Devices page: rebuilt when devices come or go, otherwise only its values are updated.
+        ScrollPage devPage;
+        string devLayout;
+        readonly List<KeyValuePair<int, Action<LogiDevice>>> devBindings = new List<KeyValuePair<int, Action<LogiDevice>>>();
+        const int DevicesPage = 2;
+
         // General page
         Toggle tStartup;
 
@@ -87,12 +93,14 @@ namespace SmartCamLight
             var content = new Backdrop { Dock = DockStyle.Fill };
             camLoaded = false;
             camPage = BuildCameraPage();
-            pages = new[] { BuildLightPage(), camPage, BuildGeneralPage() };
+            devPage = BuildDevicesPage();
+            pages = new[] { BuildLightPage(), camPage, devPage, BuildGeneralPage() };
             foreach (var p in pages) { p.Visible = false; content.Controls.Add(p); }
 
             nav = new NavPane();
             nav.AddItem(G.Light, "Light");
             nav.AddItem(G.Camera, "Camera");
+            nav.AddItem(G.Mouse, "Mouse & keyboard");
             nav.AddItem(G.Settings, "General");
             nav.SelectedChanged += delegate { SelectPage(nav.SelectedIndex, true); };
 
@@ -103,6 +111,7 @@ namespace SmartCamLight
 
             ReloadLight();
             RefreshStatus();
+            DevicesChanged();
             SyncPreview(true);   // a running preview carries over into the rebuilt pages
         }
 
@@ -293,6 +302,7 @@ namespace SmartCamLight
             nav.SelectedIndex = i;
             for (int j = 0; j < pages.Length; j++) pages[j].Visible = j == i;
             if (i == 1 && !camLoaded) LoadCameras();
+            if (i == DevicesPage) DevicesChanged();
             pages[i].Relayout();
             if (animate) pages[i].PlayEntrance();
         }
@@ -593,6 +603,188 @@ namespace SmartCamLight
             app.S.CamValues.Clear();
             app.S.Save();
             ReadCameraValues();
+        }
+
+        // ================= Mouse & keyboard =================
+
+        ScrollPage BuildDevicesPage()
+        {
+            var p = new ScrollPage();
+            p.Add(Title("Mouse & keyboard"), 0);
+            devLayout = null;
+            return p;
+        }
+
+        // The device list changed, or a device sent new values or battery levels.
+        public void DevicesChanged()
+        {
+            if (devPage == null || devPage.IsDisposed) return;
+            LogiManager logi = app.Logi;
+            List<LogiDevice> devs = logi.Devices;
+            string other = logi.OtherApp;
+            var key = new System.Text.StringBuilder((logi.ReceiverFound ? "R" : "-") + other);
+            foreach (var d in devs)
+                key.AppendFormat("|{0},{1},{2},{3},{4},{5},{6}{7}{8}{9},{10}", d.Slot, d.Wpid, d.Ready, d.Protocol,
+                    d.DpiList != null ? d.DpiList.Length : 0, d.HasSmartShift, d.HasInvert, d.HasThumb, d.HasFnLock, d.KeysSupported, d.Name);
+            if (key.ToString() != devLayout)
+            {
+                devLayout = key.ToString();
+                FillDevices(logi.ReceiverFound, devs, other);
+            }
+            else UpdateDevices(devs);
+        }
+
+        void Bind(int slot, Action<LogiDevice> update) { devBindings.Add(new KeyValuePair<int, Action<LogiDevice>>(slot, update)); }
+
+        void UpdateDevices(List<LogiDevice> devs)
+        {
+            loading = true;
+            try
+            {
+                foreach (var b in devBindings)
+                    foreach (var d in devs)
+                        if (d.Slot == b.Key) b.Value(d);
+            }
+            finally { loading = false; }
+        }
+
+        static string DeviceStatus(LogiDevice d)
+        {
+            if (!d.Online && !d.Ready) return "Asleep or turned off. Move it or press a key to wake it.";
+            if (d.Protocol == 1) return d.KindName + ". It's too old for SmartCamLight to change its settings.";
+            if (!d.Online) return d.KindName + " · asleep or off. Changes apply when it wakes.";
+            string s = d.KindName + (d.Battery >= 0 ? " · battery " + d.Battery + "%" : " · connected");
+            if (d.Charge == 1) s += ", charging";
+            else if (d.Charge == 2) s += ", charged";
+            if (d.Ready && !d.HasSettings) s += ". It has no settings to change.";
+            return s;
+        }
+
+        void FillDevices(bool receiverFound, List<LogiDevice> devs, string otherApp)
+        {
+            devBindings.Clear();
+            devPage.SuspendLayout();
+            devPage.ClearItems(1);
+            if (!receiverFound)
+                devPage.Add(new TextBlock("No Logitech Unifying receiver found. Plug it in, and your mouse and keyboard will show up here.",
+                    Ui.Body, Ui.Text2, 0, 0), 20);
+            else if (devs.Count == 0)
+                devPage.Add(new TextBlock("Nothing is paired with your Unifying receiver yet.", Ui.Body, Ui.Text2, 0, 0), 20);
+
+            bool first = true;
+            if (otherApp != null && devs.Count > 0)
+            {
+                // Logi Tune and Options+ put their own values back a moment after any change made here.
+                var warn = devPage.Add(new Card(), 14);
+                warn.Add(new SettingRow(G.Info, otherApp + " is running",
+                    "It sets most of these back a moment after you change them. To use them here, quit " + otherApp
+                    + (otherApp == "Logi Tune" ? ". Battery levels and Turn off keys still work." : ". Battery levels still work."), null));
+                first = false;
+            }
+            foreach (LogiDevice dev in devs)
+            {
+                var card = devPage.Add(new Card(), first ? 14 : 16);
+                first = false;
+                var head = card.Add(new SettingRow(dev.IsMouse ? G.Mouse : dev.IsKeyboard ? G.Keyboard : G.Info, dev.Name, DeviceStatus(dev), null));
+                Bind(dev.Slot, d => head.SetText(d.Name, DeviceStatus(d)));
+                if (dev.Ready && dev.Protocol >= 2) AddDeviceRows(card, dev);
+            }
+
+            if (devs.Count > 0)
+                devPage.Add(new TextBlock(Program.Preview
+                    ? "Preview mode: your changes are not sent to the mouse or keyboard."
+                    : "Your changes are saved. They're applied again whenever a device reconnects.",
+                    Ui.Small, Ui.Text3, 0, 0), 16);
+            devPage.ResumeLayout();
+            UpdateDevices(devs);
+            devPage.Relayout();
+        }
+
+        void SendDevice(LogiDevice dev, string key, int value)
+        {
+            if (loading) return;
+            app.Logi.Set(dev, key, value);
+            app.SaveSoon();
+        }
+
+        Toggle DeviceToggle(Card card, LogiDevice dev, string glyph, string title, string desc, string key, Func<LogiDevice, bool> get)
+        {
+            var t = new Toggle(true);
+            t.Toggled += delegate { SendDevice(dev, key, t.Checked ? 1 : 0); };
+            card.Add(new SettingRow(glyph, title, desc, t));
+            Bind(dev.Slot, d => { t.SetInstant(get(d)); t.Invalidate(); });
+            return t;
+        }
+
+        void AddDeviceRows(Card card, LogiDevice dev)
+        {
+            if (dev.DpiList != null)
+            {
+                // The slider walks the DPI values the mouse supports, whatever their spacing.
+                int[] dpis = dev.DpiList;
+                var row = card.Add(new SliderRow(G.Speed, "Pointer speed", 0, dpis.Length - 1, 1, false));
+                row.Format = v => dpis[Math.Max(0, Math.Min(dpis.Length - 1, v))] + " DPI";
+                row.Slider.ValueChanged += delegate { SendDevice(dev, LogiManager.KDpi, dpis[row.Slider.Value]); };
+                Bind(dev.Slot, d =>
+                {
+                    int best = 0;
+                    for (int i = 1; i < dpis.Length; i++) if (Math.Abs(dpis[i] - d.Dpi) < Math.Abs(dpis[best] - d.Dpi)) best = i;
+                    row.Slider.Value = best;
+                    row.Invalidate();
+                });
+            }
+
+            if (dev.HasSmartShift)
+            {
+                SliderRow sens = null;
+                var t = DeviceToggle(card, dev, G.Scroll, "SmartShift",
+                    "The wheel spins freely when you flick it fast. It clicks again as it slows down.", LogiManager.KShift, d => d.SmartShiftOn);
+                t.Toggled += delegate { sens.Enabled = t.Checked; };
+                // Higher sensitivity frees the wheel at a slower spin: a lower speed threshold.
+                sens = card.Add(new SliderRow(G.Sliders, "SmartShift sensitivity", 1, 50, 1, false));
+                sens.Format = v => v * 2 + "%";
+                sens.Slider.ValueChanged += delegate { SendDevice(dev, LogiManager.KThreshold, 51 - sens.Slider.Value); };
+                Bind(dev.Slot, d =>
+                {
+                    sens.Slider.Value = 51 - Math.Max(1, Math.Min(50, d.SmartShiftThreshold));
+                    sens.Enabled = d.SmartShiftOn;
+                    sens.Invalidate();
+                });
+            }
+
+            if (dev.HasInvert)
+                DeviceToggle(card, dev, G.Reverse, "Reverse scroll direction", "Scroll the other way with the main wheel.",
+                    LogiManager.KInvert, d => d.Inverted);
+            if (dev.HasThumb)
+                DeviceToggle(card, dev, G.Sideways, "Reverse thumb wheel", "Scroll sideways the other way with the thumb wheel.",
+                    LogiManager.KThumb, d => d.ThumbInverted);
+
+            if (dev.HasFnLock)
+                DeviceToggle(card, dev, G.Lock, "Fn lock", "When on, F1 to F12 work as normal function keys. Hold Fn to use the media keys.",
+                    LogiManager.KFnStandard, d => d.FnStandard);
+
+            if (dev.KeysSupported != 0)
+            {
+                card.Add(new SettingRow(G.Block, "Turn off keys", "The keys you pick do nothing when pressed.", null));
+                var chips = card.Add(new ChipsRow("Keys"));
+                for (int i = 0; i < LogiDevice.KeyBits.Length; i++)
+                {
+                    int bit = LogiDevice.KeyBits[i];
+                    if ((dev.KeysSupported & bit) == 0) continue;
+                    var chip = chips.AddChip(LogiDevice.KeyNames[i]);
+                    chip.Click += delegate
+                    {
+                        // Selected chips are the keys that are turned off.
+                        chip.Selected = !chip.Selected;
+                        int mask = 0;
+                        for (int j = 0; j < chips.Chips.Count; j++)
+                            if (chips.Chips[j].Selected) mask |= (int)chips.Chips[j].Tag;
+                        SendDevice(dev, LogiManager.KKeysOff, mask);
+                    };
+                    chip.Tag = bit;
+                    Bind(dev.Slot, d => chip.Selected = (d.KeysDisabled & bit) != 0);
+                }
+            }
         }
 
         // ================= General =================

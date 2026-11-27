@@ -14,6 +14,9 @@ namespace SmartCamLight
 
         public readonly Settings S;
         readonly LitraManager litra = new LitraManager();
+        readonly LogiManager logi;
+        readonly List<ToolStripMenuItem> miDevices = new List<ToolStripMenuItem>();
+        readonly Dictionary<string, int> lastBattery = new Dictionary<string, int>();
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu;
         readonly ToolStripMenuItem miStatus, miPower, miSmart, miPresets, miPreview;
@@ -36,6 +39,7 @@ namespace SmartCamLight
         public List<string> CameraApps { get { return cameraApps; } }
         public string LightDescription { get { return litra.Description; } }
         public bool LightConnected { get { return litra.Count > 0; } }
+        public LogiManager Logi { get { return logi; } }
 
         public TrayApp(EventWaitHandle showEvent, bool showSettings)
         {
@@ -80,7 +84,7 @@ namespace SmartCamLight
             menu.Items.Add(new ToolStripMenuItem("Exit", null, delegate { Exit(); }));
             // Styled on every opening: the taskbar's monitor can have a different scale than the
             // settings window's, and the theme may have changed.
-            menu.Opening += delegate { MenuRenderer.Apply(menu, Ui.ScaleAt(Cursor.Position)); UpdateUi(); };
+            menu.Opening += delegate { UpdateUi(); MenuRenderer.Apply(menu, Ui.ScaleAt(Cursor.Position)); };
             MenuRenderer.Apply(menu, Ui.S);
 
             saveTimer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -99,6 +103,10 @@ namespace SmartCamLight
             SetPower(S.SmartActivation ? cameraInUse : S.LightOn);
             lastCamList = CameraListKey();
             ApplyCameraSettings();
+
+            // Mouse and keyboard on the Unifying receiver: found and set up in the background.
+            logi = new LogiManager(S, invoker);
+            logi.Changed += OnLogiChanged;
 
             pollTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             pollTimer.Tick += delegate { Poll(); };
@@ -264,6 +272,7 @@ namespace SmartCamLight
                     ApplyCameraSettings();
                     if (form != null) form.CameraListChanged();
                 }
+                logi.Rescan(force);   // reopens the receiver after it was plugged back in
                 UpdateUi();
             }
             catch (Exception ex) { Log.Write("CheckDevices: " + ex); }
@@ -291,6 +300,30 @@ namespace SmartCamLight
                     if (cam != null) cam.Apply(S.CamValues);
             }
             catch (Exception ex) { Log.Write("ApplyCameraSettings: " + ex.Message); }
+        }
+
+        // The worker found a device, lost one, or read new values or battery levels.
+        void OnLogiChanged()
+        {
+            foreach (var d in logi.Devices)
+            {
+                int before;
+                bool known = lastBattery.TryGetValue(d.Wpid, out before);
+                if (d.Battery >= 0) lastBattery[d.Wpid] = d.Battery;
+                if (known && before > 10 && d.Battery >= 0 && d.Battery <= 10 && d.Charge == 0)
+                    tray.ShowBalloonTip(5000, d.Name + " battery is low",
+                        "It has " + d.Battery + "% left. Charge it or change the batteries soon.", ToolTipIcon.Warning);
+            }
+            UpdateUi();
+            if (form != null && !form.IsDisposed) form.DevicesChanged();
+        }
+
+        // One line per paired mouse or keyboard, for the tray menu.
+        static string DeviceLine(LogiDevice d)
+        {
+            if (!d.Online) return d.Name + " · asleep or off";
+            if (d.Battery < 0) return d.Name;
+            return d.Name + " · " + d.Battery + "%" + (d.Charge == 1 ? ", charging" : d.Charge == 2 ? ", charged" : "");
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -363,8 +396,36 @@ namespace SmartCamLight
                 p.Checked = p.ShortcutKeyDisplayString == S.TemperatureK + " K";
             miPreview.Checked = form != null && !form.IsDisposed && form.PreviewOn;
 
-            string tip = "SmartCamLight – " + StatusText();
-            tray.Text = tip.Length > 63 ? tip.Substring(0, 60) + "…" : tip;
+            // Paired mouse and keyboard, with battery levels, under the status line.
+            List<LogiDevice> devs = logi != null ? logi.Devices : new List<LogiDevice>();
+            while (miDevices.Count > devs.Count)
+            {
+                menu.Items.Remove(miDevices[miDevices.Count - 1]);
+                miDevices.RemoveAt(miDevices.Count - 1);
+            }
+            while (miDevices.Count < devs.Count)
+            {
+                var mi = new ToolStripMenuItem("") { Enabled = false };
+                menu.Items.Insert(1 + miDevices.Count, mi);
+                miDevices.Add(mi);
+            }
+            var batteries = new List<string>();
+            for (int i = 0; i < devs.Count; i++)
+            {
+                miDevices[i].Text = DeviceLine(devs[i]);
+                if (devs[i].Online && devs[i].Battery >= 0) batteries.Add(devs[i].KindName + " " + devs[i].Battery + "%");
+            }
+
+            // A tray tooltip holds at most 63 characters. To make room for the battery line, the
+            // app name goes first, and only then is the status shortened.
+            string status = StatusText();
+            string tip = "SmartCamLight – " + status;
+            string extra = batteries.Count > 0 ? "\n" + string.Join(" · ", batteries) : "";
+            if (extra.Length > 40) extra = "";
+            int room = 63 - extra.Length;
+            if (tip.Length > room) tip = status;
+            if (tip.Length > room) tip = tip.Substring(0, room - 1) + "…";
+            tray.Text = tip + extra;
 
             string iconKey = lightOn + "|" + cameraInUse + "|" + LightConnected;
             if (iconKey != lastIconKey)
@@ -411,6 +472,7 @@ namespace SmartCamLight
             tray.Dispose();
             devWin.DestroyHandle();
             litra.Dispose();
+            logi.Dispose();
             ExitThread();
         }
     }

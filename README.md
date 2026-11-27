@@ -1,6 +1,6 @@
 # SmartCamLight
 
-A small Windows tray app that turns your **Logitech Litra** light on when your camera starts and off when it stops. It also gives you full control over the light and your webcam's picture settings, with no Logi Tune needed.
+A small Windows tray app that turns your **Logitech Litra** light on when your camera starts and off when it stops. It also gives you full control over the light and your webcam's picture settings. And it handles the main settings of a Logitech mouse and keyboard, with no Logi Tune or Logi Options+ needed.
 
 ![Light page](docs/light.png)
 
@@ -15,6 +15,8 @@ Logi Tune's *Smart Activation* stopped working on recent Windows 11 builds. Olde
 - **Camera preview**: watch yourself on camera while you tune the light or the picture. With smart activation on, the light comes on with the preview, just as it will in a call. The camera only runs while the preview switch is on.
 - **Webcam settings**: brightness, contrast, saturation, hue, sharpness, white balance, exposure, gain, backlight compensation, zoom, focus, pan and tilt, with Auto where the camera supports it. Your values are re-applied whenever the camera reconnects.
 - **Ignore list**: apps whose camera use shouldn't trigger the light.
+- **Mouse and keyboard settings** for Logitech devices on a Unifying receiver: pointer speed (DPI), SmartShift and how easily it frees the wheel, scroll direction for the main and thumb wheels, Fn lock, and turning off keys such as Caps Lock or the Windows key. A setting only shows up if the device supports it. Your choices are applied again whenever a device wakes up or reconnects.
+- **Battery levels** for your mouse and keyboard in the tray menu and tooltip. You get a warning when one drops to 10%.
 - **Starts with Windows**, quietly in the tray.
 - **Looks at home on Windows 11**: Mica backdrop, your accent colour, dark or light mode (it switches live with Windows), and sharp text on every monitor, including mixed-DPI setups.
 - **Native on Windows on ARM**: there is a separate ARM64 build for Snapdragon PCs, so nothing runs under emulation.
@@ -29,6 +31,9 @@ Logi Tune's *Smart Activation* stopped working on recent Windows 11 builds. Olde
 | Logitech Litra Glow | ✅ Tested |
 | Logitech Litra Beam | ✅ Same protocol (untested) |
 | Logitech Litra Beam LX, other lights | ❌ Not yet (contributions welcome) |
+| Logitech MX Master 3 and ERGO K860 on a Unifying receiver | ✅ Tested |
+| Other Logitech mice and keyboards on a Unifying receiver | Should work for the settings they support (untested) |
+| Logi Bolt receivers, Bluetooth and Lightspeed | ❌ Not yet |
 | Webcams | Smart activation works with any camera. Picture settings work with any standard USB (UVC) webcam. Tested with the OBSBOT Meet 2. |
 
 Requires Windows 10 (2004 or later) or Windows 11. Developed on Windows 11 build 26200. The Mica backdrop needs Windows 11 22H2 or later; older versions get a plain background. The ARM64 build needs Windows 11.
@@ -43,6 +48,8 @@ Requires Windows 10 (2004 or later) or Windows 11. Developed on Windows 11 build
 4. Click the tray icon to open the settings. Turn on **Start with Windows** on the General page.
 
 If Logi Tune is installed, quit it or turn off its Smart Activation so the two apps don't fight over the light.
+
+Logi Tune and Logi Options+ also manage the mouse and keyboard. They put back most of their own settings a moment after another app changes them. While one of them is running, the **Mouse & keyboard** page says so. Quit it to use those settings here. Battery levels work either way.
 
 ## Build from source
 
@@ -60,7 +67,7 @@ For a native Windows on ARM build:
 
 The output is `bin\SmartCamLight-arm64.exe`. The compiler that ships with Windows can't target ARM64, so this needs the Roslyn compiler from the [.NET SDK](https://dot.net) or Visual Studio. The app itself still runs on the .NET Framework that is part of Windows. (`-Platform x64` works the same way.)
 
-To try the interface without touching anything, start the app with `--preview`: nothing is sent to the light or the camera, and no settings are saved. `--dark` and `--light` override the Windows theme.
+To try the interface without touching anything, start the app with `--preview`. Nothing is sent to the light, the camera, the mouse or the keyboard, and no settings are saved. `--dark` and `--light` override the Windows theme.
 
 ## How it works
 
@@ -70,6 +77,8 @@ To try the interface without touching anything, start the app with `--preview`: 
 | Litra control over raw HID | `src/Litra.cs` |
 | Webcam settings through DirectShow (`IAMVideoProcAmp` / `IAMCameraControl`) | `src/UvcCamera.cs` |
 | Live camera preview (Media Foundation source reader) | `src/CameraFeed.cs` |
+| Logitech HID++ messages through the Unifying receiver (raw HID) | `src/Hidpp.cs` |
+| Mouse and keyboard features, battery levels, and re-applying settings when a device reconnects | `src/LogiDevices.cs` |
 | Tray app and smart activation logic | `src/TrayApp.cs` |
 | Tray menu sliders | `src/TrayMenu.cs` |
 | Settings window and custom controls | `src/SettingsForm.cs`, `src/Controls.cs` |
@@ -81,10 +90,14 @@ Settings and the log are stored in `%APPDATA%\SmartCamLight\`.
 
 - OBSBOT-specific features (AI tracking and framing, HDR, gestures) use a private vendor protocol. Use OBSBOT Center for those.
 - The camera's own picture settings are standard UVC controls. What's available depends on the camera.
+- Hi-res scrolling isn't offered. The MX Master 3's wheel can report finer steps, but Windows doesn't scale them for this mouse, so pages would scroll far too fast.
+- Keyboard backlight and extended DPI settings aren't built yet, as there was no device to test them on.
+- Button remapping, gestures and per-app profiles aren't built. [docs/remapping-design.md](docs/remapping-design.md) sketches how they could work.
+- The app never sends firmware updates or pairing commands. Use Logitech's own software to pair a new device.
 
 ## Credits
 
-The Litra HID commands were first documented by the open-source community, notably [timrogers/litra](https://github.com/timrogers/litra).
+The Litra HID commands were first documented by the open-source community, notably [timrogers/litra](https://github.com/timrogers/litra). The mouse and keyboard support follows the HID++ details in [Solaar](https://github.com/pwr-Solaar/Solaar), the open-source Logitech device manager for Linux.
 
 ## License
 

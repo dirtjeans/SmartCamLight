@@ -15,6 +15,9 @@ namespace SmartCamLight
         public string IgnoreApps = "";
         public string CameraId = "";
         public Dictionary<string, string> CamValues = new Dictionary<string, string>();
+        // Mouse and keyboard settings the user changed, as "<wpid>.<key>". The device worker reads
+        // this from another thread, so lock it.
+        public Dictionary<string, string> LogiValues = new Dictionary<string, string>();
         public bool FirstRun;
 
         public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SmartCamLight");
@@ -44,6 +47,7 @@ namespace SmartCamLight
                         case "CameraId": s.CameraId = v; break;
                         default:
                             if (k.StartsWith("cam.")) s.CamValues[k.Substring(4)] = v;
+                            else if (k.StartsWith("logi.")) s.LogiValues[k.Substring(5)] = v;
                             break;
                     }
                 }
@@ -90,6 +94,8 @@ namespace SmartCamLight
                 sb.AppendLine("IgnoreApps=" + IgnoreApps.Replace("\r", "").Replace("\n", ","));
                 sb.AppendLine("CameraId=" + CameraId);
                 foreach (var kv in CamValues) sb.AppendLine("cam." + kv.Key + "=" + kv.Value);
+                lock (LogiValues)
+                    foreach (var kv in LogiValues) sb.AppendLine("logi." + kv.Key + "=" + kv.Value);
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
                 FirstRun = false;
             }

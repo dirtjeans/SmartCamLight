@@ -567,7 +567,9 @@ namespace SmartCamLight
         public const string Light = "", Camera = "", Settings = "", Power = "",
             Brightness = "", Color = "", Timer = "", Video = "", Folder = "",
             Info = "", Check = "", Chevron = "", Reset = "", Startup = "",
-            Block = "", Sliders = "", Webcam = "";
+            Block = "", Sliders = "", Webcam = "",
+            Mouse = "", Keyboard = "", Speed = "", Scroll = "",
+            Reverse = "", Sideways = "", Lock = "";
     }
 
     // Themed renderer for context menus (tray menu, dropdowns). Each menu is styled for the DPI
