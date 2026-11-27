@@ -10,7 +10,7 @@ namespace Illogic
         public const string Name = "Illogic";
 
         // --preview: a read-only run for trying the interface. Nothing is sent to the light or
-        // the camera, and no settings, log or autostart entry are written.
+        // the camera, the live voice effects stay off, and no settings, log or autostart entry are written.
         public static bool Preview;
 
         // Hook for development tooling (for example a screenshot harness compiled in alongside).

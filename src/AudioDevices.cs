@@ -102,6 +102,42 @@ namespace Illogic
             finally { if (v != null) Marshal.ReleaseComObject(v); }
         }
 
+        // Windows' input or output level in dB, with the range the device allows. hardware is true when
+        // the device itself applies the level rather than Windows.
+        public static bool GetLevelDb(string id, out float db, out float minDb, out float maxDb, out bool hardware)
+        {
+            db = minDb = maxDb = 0; hardware = false;
+            IAudioEndpointVolume v = null;
+            try
+            {
+                v = EndpointVolume(id);
+                float step;
+                uint mask;
+                v.GetMasterVolumeLevel(out db);
+                v.GetVolumeRange(out minDb, out maxDb, out step);
+                v.QueryHardwareSupport(out mask);
+                hardware = (mask & 1) != 0;
+                return true;
+            }
+            catch { return false; }
+            finally { if (v != null) Marshal.ReleaseComObject(v); }
+        }
+
+        public static void SetLevelDb(string id, float db)
+        {
+            IAudioEndpointVolume v = null;
+            try
+            {
+                v = EndpointVolume(id);
+                float minDb, maxDb, step;
+                v.GetVolumeRange(out minDb, out maxDb, out step);
+                Guid ctx = Guid.Empty;
+                v.SetMasterVolumeLevel(Math.Max(minDb, Math.Min(maxDb, db)), ref ctx);
+            }
+            catch (Exception ex) { Log.Write("Setting the device level failed: " + ex.Message); }
+            finally { if (v != null) Marshal.ReleaseComObject(v); }
+        }
+
         public static void SetMute(string id, bool mute)
         {
             IAudioEndpointVolume v = null;
