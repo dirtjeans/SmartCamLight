@@ -5,6 +5,43 @@ using System.Text;
 
 namespace SmartCamLight
 {
+    // A named light setting. Brightness -1 means the preset leaves the brightness as it is.
+    class LightPreset
+    {
+        public string Name;
+        public int Brightness = -1;
+        public int Kelvin;
+
+        public const int MaxCount = 12, MaxName = 40;
+
+        public LightPreset(string name, int brightness, int kelvin)
+        {
+            Name = CleanName(name);
+            Brightness = brightness < 0 ? -1 : Math.Min(100, brightness);
+            Kelvin = Math.Max(2700, Math.Min(6500, kelvin));
+        }
+
+        public static string CleanName(string name)
+        {
+            string n = (name ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            return n.Length > MaxName ? n.Substring(0, MaxName).Trim() : n;
+        }
+
+        public bool Matches(int brightness, int kelvin) { return Kelvin == kelvin && (Brightness < 0 || Brightness == brightness); }
+
+        // "4500 K", or "60% · 4500 K" when it sets the brightness too.
+        public string Values { get { return (Brightness >= 0 ? Brightness + "% · " : "") + Kelvin + " K"; } }
+
+        public static List<LightPreset> Defaults()
+        {
+            return new List<LightPreset>
+            {
+                new LightPreset("Warm", -1, 2700), new LightPreset("Soft", -1, 3500), new LightPreset("Neutral", -1, 4500),
+                new LightPreset("Daylight", -1, 5600), new LightPreset("Cool", -1, 6500),
+            };
+        }
+    }
+
     class Settings
     {
         public bool SmartActivation = true;
@@ -18,6 +55,7 @@ namespace SmartCamLight
         // Mouse and keyboard settings the user changed, as "<wpid>.<key>". The device worker reads
         // this from another thread, so lock it.
         public Dictionary<string, string> LogiValues = new Dictionary<string, string>();
+        public List<LightPreset> Presets = LightPreset.Defaults();
         public bool FirstRun;
 
         public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SmartCamLight");
@@ -28,6 +66,10 @@ namespace SmartCamLight
             var s = new Settings();
             if (!Program.Preview) MigrateFromOldName();
             if (!File.Exists(FilePath)) { s.FirstRun = true; return s; }
+            // Presets are "preset.<n>=<brightness>,<kelvin>,<name>". PresetCount is written with
+            // them, so an empty list stays empty; without it, the built-in presets are used.
+            int presetCount = -1;
+            var presets = new SortedDictionary<int, LightPreset>();
             try
             {
                 foreach (string raw in File.ReadAllLines(FilePath, Encoding.UTF8))
@@ -45,14 +87,27 @@ namespace SmartCamLight
                         case "TemperatureK": if (int.TryParse(v, out n)) s.TemperatureK = Math.Max(2700, Math.Min(6500, n)); break;
                         case "IgnoreApps": s.IgnoreApps = v; break;
                         case "CameraId": s.CameraId = v; break;
+                        case "PresetCount": if (int.TryParse(v, out n)) presetCount = Math.Max(0, Math.Min(LightPreset.MaxCount, n)); break;
                         default:
                             if (k.StartsWith("cam.")) s.CamValues[k.Substring(4)] = v;
                             else if (k.StartsWith("logi.")) s.LogiValues[k.Substring(5)] = v;
+                            else if (k.StartsWith("preset.") && int.TryParse(k.Substring(7), out n))
+                            {
+                                string[] f = v.Split(new[] { ',' }, 3);
+                                int b, kel;
+                                if (f.Length == 3 && int.TryParse(f[0], out b) && int.TryParse(f[1], out kel) && LightPreset.CleanName(f[2]).Length > 0)
+                                    presets[n] = new LightPreset(f[2], b, kel);
+                            }
                             break;
                     }
                 }
             }
             catch (Exception ex) { Log.Write("Settings load failed: " + ex.Message); }
+            if (presetCount >= 0)
+            {
+                s.Presets = new List<LightPreset>();
+                foreach (var kv in presets) if (kv.Key < presetCount) s.Presets.Add(kv.Value);
+            }
             return s;
         }
 
@@ -93,6 +148,9 @@ namespace SmartCamLight
                 sb.AppendLine("TemperatureK=" + TemperatureK);
                 sb.AppendLine("IgnoreApps=" + IgnoreApps.Replace("\r", "").Replace("\n", ","));
                 sb.AppendLine("CameraId=" + CameraId);
+                sb.AppendLine("PresetCount=" + Presets.Count);
+                for (int i = 0; i < Presets.Count; i++)
+                    sb.AppendLine("preset." + i + "=" + Presets[i].Brightness + "," + Presets[i].Kelvin + "," + Presets[i].Name);
                 foreach (var kv in CamValues) sb.AppendLine("cam." + kv.Key + "=" + kv.Value);
                 lock (LogiValues)
                     foreach (var kv in LogiValues) sb.AppendLine("logi." + kv.Key + "=" + kv.Value);

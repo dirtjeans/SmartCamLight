@@ -58,16 +58,7 @@ namespace SmartCamLight
             msTemp.Gradient = new[] { Ui.Tint(2700), Ui.Tint(3650), Ui.Tint(4600), Ui.Tint(5550), Ui.Tint(6500) };
             msTemp.ValueChanged += delegate { SetTemperature(msTemp.Value); if (form != null) form.ReloadLight(); };
             miPresets = new ToolStripMenuItem("Presets");
-            for (int i = 0; i < SettingsForm.PresetK.Length; i++)
-            {
-                int k = SettingsForm.PresetK[i];
-                miPresets.DropDownItems.Add(new ToolStripMenuItem(SettingsForm.PresetNames[i], null, delegate
-                {
-                    SetTemperature(k);
-                    msTemp.Value = k;
-                    if (form != null) form.ReloadLight();
-                }) { ShortcutKeyDisplayString = k + " K" });
-            }
+            RebuildPresetMenu();
             miPreview = new ToolStripMenuItem("Camera preview", null, delegate { TogglePreview(); });
 
             menu.Items.Add(miStatus);
@@ -240,6 +231,66 @@ namespace SmartCamLight
             SaveSoon();
         }
 
+        // ---------- Presets ----------
+
+        int lastPreset = -1;   // the preset applied or saved last: the one "Edit" changes
+
+        public int LastPreset
+        {
+            get { return lastPreset >= 0 && lastPreset < S.Presets.Count ? lastPreset : -1; }
+            set { lastPreset = value; }
+        }
+
+        public void ApplyPreset(int i)
+        {
+            if (i < 0 || i >= S.Presets.Count) return;
+            LightPreset p = S.Presets[i];
+            lastPreset = i;
+            if (p.Brightness >= 0) SetBrightness(p.Brightness);
+            SetTemperature(p.Kelvin);
+            if (form != null) form.ReloadLight();
+        }
+
+        // The preset that describes the light right now: the last one used if it still matches,
+        // otherwise the closest match (one that sets the brightness beats one that doesn't), or -1.
+        public int ActivePreset()
+        {
+            int last = LastPreset;
+            if (last >= 0 && S.Presets[last].Matches(S.BrightnessPct, S.TemperatureK)) return last;
+            int best = -1;
+            for (int i = 0; i < S.Presets.Count; i++)
+                if (S.Presets[i].Matches(S.BrightnessPct, S.TemperatureK) && (best < 0 || (S.Presets[best].Brightness < 0 && S.Presets[i].Brightness >= 0)))
+                    best = i;
+            return best;
+        }
+
+        // Called after the settings window added, changed or removed a preset.
+        public void PresetsChanged()
+        {
+            RebuildPresetMenu();
+            SaveSoon();
+        }
+
+        void RebuildPresetMenu()
+        {
+            var old = new List<ToolStripItem>();
+            foreach (ToolStripItem it in miPresets.DropDownItems) old.Add(it);
+            miPresets.DropDownItems.Clear();
+            foreach (var it in old) it.Dispose();
+            for (int i = 0; i < S.Presets.Count; i++)
+            {
+                int idx = i;
+                miPresets.DropDownItems.Add(new ToolStripMenuItem(S.Presets[i].Name.Replace("&", "&&"), null, delegate { ApplyPreset(idx); })
+                    { ShortcutKeyDisplayString = S.Presets[i].Values });
+            }
+            if (S.Presets.Count > 0) miPresets.DropDownItems.Add(new ToolStripSeparator());
+            miPresets.DropDownItems.Add(new ToolStripMenuItem("Edit presets…", null, delegate
+            {
+                ShowSettings();
+                if (form != null) form.ShowPresets();
+            }));
+        }
+
         public void SetSmart(bool on)
         {
             S.SmartActivation = on;
@@ -392,8 +443,12 @@ namespace SmartCamLight
             miSmart.Checked = S.SmartActivation;
             msBright.Value = S.BrightnessPct;
             msTemp.Value = S.TemperatureK;
-            foreach (ToolStripMenuItem p in miPresets.DropDownItems)
-                p.Checked = p.ShortcutKeyDisplayString == S.TemperatureK + " K";
+            int active = ActivePreset();
+            for (int i = 0; i < miPresets.DropDownItems.Count; i++)
+            {
+                var p = miPresets.DropDownItems[i] as ToolStripMenuItem;
+                if (p != null) p.Checked = i == active;
+            }
             miPreview.Checked = form != null && !form.IsDisposed && form.PreviewOn;
 
             // Paired mouse and keyboard, with battery levels, under the status line.

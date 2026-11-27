@@ -20,9 +20,11 @@ namespace SmartCamLight
         HeroCard hero;
         SliderRow rowBright, rowTemp, rowDelay;
         ChipsRow presets;
+        FlatButton presetEdit;
+        EditorRow presetEditor;
+        int editing = -1;            // the preset open in the editor: an index, NewPreset, or -1
+        const int NewPreset = -2;
         Toggle tSmart;
-        public static readonly int[] PresetK = { 2700, 3500, 4500, 5600, 6500 };
-        public static readonly string[] PresetNames = { "Warm", "Soft", "Neutral", "Daylight", "Cool" };
 
         // Camera page
         ScrollPage camPage;
@@ -333,7 +335,7 @@ namespace SmartCamLight
             {
                 if (loading) return;
                 app.SetBrightness(rowBright.Slider.Value);
-                UpdateHero();
+                UpdatePresets(); UpdateHero();
             };
 
             rowTemp = adj.Add(new SliderRow(G.Color, "Colour temperature", 2700, 6500, 100, false));
@@ -347,17 +349,12 @@ namespace SmartCamLight
             };
 
             presets = adj.Add(new ChipsRow("Presets"));
-            for (int i = 0; i < PresetK.Length; i++)
-            {
-                int k = PresetK[i];
-                var chip = presets.AddChip(PresetNames[i]);
-                chip.Click += delegate
-                {
-                    app.SetTemperature(k);
-                    loading = true; rowTemp.Slider.Value = k; loading = false;
-                    rowTemp.Invalidate(); UpdatePresets(); UpdateHero();
-                };
-            }
+            presetEditor = adj.Add(new EditorRow());
+            presetEditor.Submit += SavePreset;
+            presetEditor.Cancel += ClosePresetEditor;
+            presetEditor.Switch.Toggled += delegate { UpdatePresetNote(); };
+            editing = -1;
+            FillPresets();
 
             p.Add(Section("Smart activation"), 24);
             var smart = p.Add(new Card(), 8);
@@ -388,9 +385,169 @@ namespace SmartCamLight
             UpdatePresets(); UpdateHero();
         }
 
+        // ---------------- Presets ----------------
+
+        // One chip per preset, then "New preset" and "Edit". Click a chip to use it; right-click
+        // it to edit it.
+        void FillPresets()
+        {
+            presets.ClearChips();
+            List<LightPreset> list = app.S.Presets;
+            for (int i = 0; i < list.Count; i++)
+            {
+                int idx = i;
+                var chip = presets.AddChip(list[i].Name);
+                chip.Click += delegate
+                {
+                    app.ApplyPreset(idx);
+                    if (editing >= 0) EditPreset(idx);   // the open editor follows the chosen preset
+                };
+                chip.MouseUp += (s, e) => { if (e.Button == MouseButtons.Right) EditPreset(idx); };
+            }
+            var add = presets.AddChip("New preset", G.Add);
+            add.Enabled = list.Count < LightPreset.MaxCount;
+            add.Click += delegate { OpenNewPreset(); };
+            presetEdit = presets.AddChip("Edit", G.Edit);
+            presetEdit.Click += delegate { int t = EditTarget(); if (t >= 0) EditPreset(t); };
+            UpdatePresets();
+            if (pages != null) pages[0].Relayout();
+        }
+
+        // "Edit" changes the preset used last, even after the sliders moved: pick a preset,
+        // adjust the light, then save it back.
+        int EditTarget()
+        {
+            int t = app.LastPreset;
+            return t >= 0 ? t : app.ActivePreset();
+        }
+
         void UpdatePresets()
         {
-            for (int i = 0; i < presets.Chips.Count; i++) presets.Chips[i].Selected = PresetK[i] == app.S.TemperatureK;
+            int sel = editing >= 0 ? editing : app.ActivePreset();
+            int n = Math.Min(app.S.Presets.Count, presets.Chips.Count);
+            for (int i = 0; i < n; i++)
+                if (presets.Chips[i].Selected != (i == sel)) presets.Chips[i].Selected = i == sel;
+            if (presetEdit != null) presetEdit.Enabled = EditTarget() >= 0;
+            UpdatePresetNote();
+        }
+
+        FlatButton EditorButton(string text, bool primary, Action click)
+        {
+            var b = new FlatButton(text, null, primary);
+            b.Click += delegate { click(); };
+            return b;
+        }
+
+        void OpenNewPreset()
+        {
+            editing = NewPreset;
+            presetEditor.Open(G.Add, "New preset", null, true, "Include brightness",
+                EditorButton("Save", true, SavePreset), EditorButton("Cancel", false, ClosePresetEditor));
+            presetEditor.Switch.SetInstant(true);
+            string name = "My preset";
+            for (int n = 2; app.S.Presets.Exists(p => p.Name == name); n++) name = "My preset " + n;
+            ShowPresetEditor(name);
+        }
+
+        void EditPreset(int i)
+        {
+            if (i < 0 || i >= app.S.Presets.Count) return;
+            editing = i;
+            LightPreset p = app.S.Presets[i];
+            presetEditor.Open(G.Edit, "Edit \u201C" + p.Name + "\u201D", null, true, "Include brightness",
+                EditorButton("Save", true, SavePreset), EditorButton("Delete", false, delegate { ConfirmDelete(i); }),
+                EditorButton("Cancel", false, ClosePresetEditor));
+            presetEditor.Switch.SetInstant(p.Brightness >= 0);
+            ShowPresetEditor(p.Name);
+        }
+
+        void ConfirmDelete(int i)
+        {
+            var del = EditorButton("Delete", true, delegate { DeletePreset(i); });
+            presetEditor.Open(G.Edit, "Delete \u201C" + app.S.Presets[i].Name + "\u201D?", "You can't undo this.", false, null,
+                del, EditorButton("Cancel", false, delegate { EditPreset(i); }));
+            UpdatePresets();
+            pages[0].Relayout();
+            del.Focus();
+        }
+
+        void ShowPresetEditor(string name)
+        {
+            presetEditor.Input.Box.Text = name;
+            UpdatePresets();
+            pages[0].Relayout();
+            pages[0].EnsureVisible(presetEditor);
+            presetEditor.Input.Box.Focus();
+            presetEditor.Input.Box.SelectAll();
+        }
+
+        // What Save will store, in words. It follows the sliders while the editor is open.
+        void UpdatePresetNote()
+        {
+            if (presetEditor == null || !presetEditor.IsOpen || editing == -1 || !presetEditor.HasSwitch) return;
+            string now = presetEditor.Switch.Checked
+                ? app.S.BrightnessPct + "% · " + app.S.TemperatureK + " K"
+                : app.S.TemperatureK + " K. The brightness stays as it is when you use it";
+            string note = "Save keeps the light as you have it now: " + now + ".";
+            if (editing >= 0 && editing < app.S.Presets.Count)
+                note = "It's set to " + app.S.Presets[editing].Values + ". " + note;
+            int before = presetEditor.MeasureHeight(presetEditor.Width);
+            presetEditor.SetNote(note);
+            if (presetEditor.MeasureHeight(presetEditor.Width) != before) pages[0].Relayout();
+        }
+
+        void SavePreset()
+        {
+            if (!presetEditor.IsOpen || editing == -1 || !presetEditor.HasSwitch) return;
+            string name = LightPreset.CleanName(presetEditor.Input.Box.Text);
+            if (name.Length == 0)
+            {
+                presetEditor.SetNote("Give the preset a name first.");
+                presetEditor.Input.Box.Focus();
+                return;
+            }
+            var p = new LightPreset(name, presetEditor.Switch.Checked ? app.S.BrightnessPct : -1, app.S.TemperatureK);
+            List<LightPreset> list = app.S.Presets;
+            int idx;
+            if (editing >= 0 && editing < list.Count) { list[editing] = p; idx = editing; }
+            else if (list.Count < LightPreset.MaxCount) { list.Add(p); idx = list.Count - 1; }
+            else return;
+            app.LastPreset = idx;
+            CloseEditorOnly();
+            FillPresets();
+            app.PresetsChanged();
+        }
+
+        void DeletePreset(int i)
+        {
+            List<LightPreset> list = app.S.Presets;
+            if (i < 0 || i >= list.Count) return;
+            int last = app.LastPreset;
+            list.RemoveAt(i);
+            app.LastPreset = last == i ? -1 : last > i ? last - 1 : last;
+            CloseEditorOnly();
+            FillPresets();
+            app.PresetsChanged();
+        }
+
+        void ClosePresetEditor()
+        {
+            CloseEditorOnly();
+            UpdatePresets();
+            pages[0].Relayout();
+        }
+
+        void CloseEditorOnly()
+        {
+            editing = -1;
+            presetEditor.Close();
+        }
+
+        // From the tray menu's "Edit presets…".
+        public void ShowPresets()
+        {
+            SelectPage(0, false);
+            pages[0].EnsureVisible(presets);
         }
 
         void UpdateHero()

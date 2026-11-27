@@ -11,7 +11,8 @@ Logi Tune's *Smart Activation* stopped working on recent Windows 11 builds. Olde
 ## Features
 
 - **Smart activation**: the light turns on when any app starts using a camera, and off when it stops, after a delay you choose.
-- **Light control**: power, brightness and colour temperature (2700–6500 K), plus presets. Use the settings window, or right-click the tray icon for live sliders.
+- **Light control**: power, brightness and colour temperature (2700–6500 K). Use the settings window, or right-click the tray icon for live sliders.
+- **Presets**: set the light with one click, from the settings window or the tray menu. Save the light as you have it as a new preset, or rename, update or delete one. A preset can set the colour alone, or the brightness too.
 - **Camera preview**: watch yourself on camera while you tune the light or the picture. With smart activation on, the light comes on with the preview, just as it will in a call. The camera only runs while the preview switch is on.
 - **Webcam settings**: brightness, contrast, saturation, hue, sharpness, white balance, exposure, gain, backlight compensation, zoom, focus, pan and tilt, with Auto where the camera supports it. Your values are re-applied whenever the camera reconnects.
 - **Ignore list**: apps whose camera use shouldn't trigger the light.

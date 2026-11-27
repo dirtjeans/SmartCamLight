@@ -373,6 +373,15 @@ namespace SmartCamLight
             RawText(g, text, f, c, r, dt);
         }
 
+        // Disposes controls once the current event has been handled: one of them may be its sender.
+        public static void DisposeLater(Control owner, IEnumerable<Control> list)
+        {
+            var copy = new List<Control>(list);
+            if (copy.Count == 0) return;
+            MethodInvoker dispose = delegate { foreach (var c in copy) c.Dispose(); };
+            if (owner.IsHandleCreated && !owner.IsDisposed) owner.BeginInvoke(dispose); else dispose();
+        }
+
         public static void Glyph(Graphics g, string glyph, Font f, Color c, Rectangle r)
         {
             RawText(g, glyph, f, c, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX);
@@ -569,7 +578,7 @@ namespace SmartCamLight
             Info = "", Check = "", Chevron = "", Reset = "", Startup = "",
             Block = "", Sliders = "", Webcam = "",
             Mouse = "", Keyboard = "", Speed = "", Scroll = "",
-            Reverse = "", Sideways = "", Lock = "";
+            Reverse = "", Sideways = "", Lock = "", Add = "", Edit = "";
     }
 
     // Themed renderer for context menus (tray menu, dropdowns). Each menu is styled for the DPI
