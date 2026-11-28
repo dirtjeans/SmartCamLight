@@ -58,6 +58,10 @@ namespace Illogic
         // Mouse and keyboard settings the user changed, as "<wpid>.<key>". The device worker reads
         // this from another thread, so lock it.
         public Dictionary<string, string> LogiValues = new Dictionary<string, string>();
+        // Keys on any keyboard that do something else: virtual-key code (0x10D is the number
+        // pad's Enter) to action code (see RemapAction). UI thread only.
+        public Dictionary<int, string> KeyRemaps = new Dictionary<int, string>();
+        public string KeyboardDrawing = "";   // the keyboard drawn on the Keys card; empty picks one
         public List<LightPreset> Presets = LightPreset.Defaults();
         public bool FirstRun;
 
@@ -93,11 +97,16 @@ namespace Illogic
                         case "VoiceOn": s.VoiceOn = v == "1"; break;
                         case "VoiceMic": s.VoiceMic = v; break;
                         case "VoiceOut": s.VoiceOut = v; break;
+                        case "KeyboardDrawing": s.KeyboardDrawing = v; break;
                         case "PresetCount": if (int.TryParse(v, out n)) presetCount = Math.Max(0, Math.Min(LightPreset.MaxCount, n)); break;
                         default:
                             if (k.StartsWith("cam.")) s.CamValues[k.Substring(4)] = v;
                             else if (k.StartsWith("voice.")) s.Voice.Set(k.Substring(6), v);
                             else if (k.StartsWith("logi.")) s.LogiValues[k.Substring(5)] = v;
+                            else if (k.StartsWith("keymap.") && v.Length > 0
+                                && int.TryParse(k.Substring(7), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out n)
+                                && n > 0 && n <= 0x1FF)
+                                s.KeyRemaps[n] = v;
                             else if (k.StartsWith("preset.") && int.TryParse(k.Substring(7), out n))
                             {
                                 string[] f = v.Split(new[] { ',' }, 3);
@@ -174,6 +183,8 @@ namespace Illogic
                 Voice.Write(sb, "voice.");
                 lock (LogiValues)
                     foreach (var kv in LogiValues) sb.AppendLine("logi." + kv.Key + "=" + kv.Value);
+                foreach (var kv in KeyRemaps) sb.AppendLine("keymap." + kv.Key.ToString("X2") + "=" + kv.Value);
+                sb.AppendLine("KeyboardDrawing=" + KeyboardDrawing);
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
                 FirstRun = false;
             }

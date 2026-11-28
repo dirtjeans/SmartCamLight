@@ -20,7 +20,8 @@ Logi Tune's *Smart Activation* stopped working on recent Windows 11 builds. Olde
 - **Microphone level and mute**: Windows' input level for your mic, beside the effects.
 - **Ignore list**: apps whose camera use shouldn't trigger the light.
 - **Mouse and keyboard settings** for Logitech devices on a Unifying receiver: pointer speed (DPI), SmartShift and how easily it frees the wheel, scroll direction for the main and thumb wheels, Fn lock, the keyboard layout (Windows or Mac), and turning off keys such as Caps Lock or the Windows key. A setting only shows up if the device supports it. Your choices are applied again whenever a device wakes up or reconnects.
-- **Keyboard layout**: a keyboard you also use with a Mac can come back set up for Mac keys. Each time it connects to this PC, SmartCamLight sets it back to Windows, or to the layout you picked.
+- **Keyboard layout**: a keyboard you also use with a Mac can come back set up for Mac keys. Each time it connects to this PC, Illogic sets it back to Windows, or to the layout you picked.
+- **Change what buttons and keys do**: click a button on a drawing of your mouse, or a key on a drawing of your keyboard. Then pick its new job: a key combination, a media or Windows action, an Illogic action, or an app or website to open. Pick the drawing that looks most like your keyboard: the ERGO K860, a standard keyboard, or a laptop keyboard. The mouse buttons and the K860's own keys (F1 to F12, print screen, calculator, menu and lock) change on the device itself. Every other key changes on any keyboard while Illogic is running, and that includes the Copilot key.
 - **Battery levels** for your mouse and keyboard in the tray menu and tooltip. You get a warning when one drops to 10%.
 - **Starts with Windows**, quietly in the tray.
 - **Looks at home on Windows 11**: Mica backdrop, your accent colour, dark or light mode (it switches live with Windows), and sharp text on every monitor, including mixed-DPI setups.
@@ -104,6 +105,9 @@ To try the interface without touching anything, start the app with `--preview`. 
 | Live camera preview (Media Foundation source reader) | `src/CameraFeed.cs` |
 | Logitech HID++ messages through the Unifying receiver (raw HID) | `src/Hidpp.cs` |
 | Mouse and keyboard features, battery levels, and re-applying settings when a device reconnects | `src/LogiDevices.cs` |
+| Changing buttons and keys: the keyboard hook, the actions and sending keys | `src/Remap.cs` |
+| Mouse and keyboard drawings | `src/DeviceArt.cs` |
+| The button and key cards on the Mouse & keyboard page | `src/SettingsForm.Remap.cs` |
 | Tray app and smart activation logic | `src/TrayApp.cs` |
 | Tray menu sliders | `src/TrayMenu.cs` |
 | Sound devices, Windows input level and mute (WASAPI) | `src/AudioDevices.cs` |
@@ -121,7 +125,9 @@ Settings and the log are stored in `%APPDATA%\Illogic\`. The first time it runs,
 - The camera's own picture settings are standard UVC controls. What's available depends on the camera.
 - Hi-res scrolling isn't offered. The MX Master 3's wheel can report finer steps, but Windows doesn't scale them for this mouse, so pages would scroll far too fast.
 - Keyboard backlight and extended DPI settings aren't built yet, as there was no device to test them on.
-- Button remapping, gestures and per-app profiles aren't built. [docs/remapping-design.md](docs/remapping-design.md) sketches how they could work.
+- Gestures (holding the gesture button while you move the mouse) and per-app profiles aren't built. [docs/remapping-design.md](docs/remapping-design.md) sketches how they could work.
+- The K860's Easy-Switch and battery keys can't be changed, as the keyboard handles them itself.
+- Keys changed for every keyboard only work that way while Illogic is running.
 - The app never sends firmware updates or pairing commands. Use Logitech's own software to pair a new device.
 
 ## Credits

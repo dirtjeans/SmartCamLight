@@ -37,6 +37,11 @@ namespace Illogic
         public string[] LayoutNames;
         public int Layout = -1;               // the layout the keyboard uses with this computer
 
+        // Buttons and keys the app can take over (0x1B04): their control ids, in the device's
+        // order. Null: none. ThumbStep: thumb wheel counts per notch while the app has the wheel.
+        public int[] Controls;
+        public int ThumbStep = 6;
+
         // The keyboard's number for its Windows layout, or -1.
         public int WindowsLayout
         {
@@ -48,15 +53,16 @@ namespace Illogic
         }
 
         // Feature indexes on the device (0 = absent) and raw state the writes need.
-        internal byte fBattery, fUnified, fVoltage, fDpi, fShift, fWheel, fThumb, fFn, fHosts, fKeys, fPlatform;
+        internal byte fBattery, fUnified, fVoltage, fDpi, fShift, fWheel, fThumb, fFn, fHosts, fKeys, fPlatform, fReprog;
         internal int fnFeature, shiftFeature;
         internal byte wheelMode, thumbDivert, host = 0xFF;
+        internal bool checkedTaken;           // looked once for controls left taken over
 
         public bool IsMouse { get { return Kind == 2 || Kind == 8 || Kind == 9; } }
         public bool IsKeyboard { get { return Kind == 1 || Kind == 3; } }
         public string KindName { get { return IsMouse ? (Kind == 8 ? "Trackball" : Kind == 9 ? "Touchpad" : "Mouse") : IsKeyboard ? "Keyboard" : "Device"; } }
 
-        public bool HasSettings { get { return DpiList != null || HasSmartShift || HasInvert || HasThumb || HasFnLock || KeysSupported != 0 || LayoutIds != null; } }
+        public bool HasSettings { get { return DpiList != null || HasSmartShift || HasInvert || HasThumb || HasFnLock || KeysSupported != 0 || LayoutIds != null || Controls != null; } }
 
         public LogiDevice Copy() { return (LogiDevice)MemberwiseClone(); }
 
@@ -69,6 +75,11 @@ namespace Illogic
         // Setting keys, saved per device model as "logi.<wpid>.<key>" in settings.ini.
         public const string KDpi = "dpi", KShift = "smartshift", KThreshold = "threshold", KInvert = "invert",
             KThumb = "thumbinvert", KFnStandard = "fnstandard", KKeysOff = "keysoff", KLayout = "layout";
+
+        // What a button, key or the thumb wheel does, saved as text (see RemapAction):
+        // "<wpid>.btn.<control id>" and "<wpid>.thumbwheel". No entry: its own job.
+        public const string KThumbWheel = "thumbwheel";
+        public static string ButtonKey(int cid) { return "btn." + cid.ToString("X4"); }
 
         readonly Settings S;
         readonly Control invoker;
@@ -97,6 +108,27 @@ namespace Illogic
         bool refreshQueued;
 
         public event Action Changed;   // raised on the UI thread
+
+        // Buttons and keys this app has taken over, per slot, and the slots whose thumb wheel it
+        // has (worker thread only).
+        readonly Dictionary<int, HashSet<int>> taken = new Dictionary<int, HashSet<int>>();
+        readonly HashSet<int> thumbTaken = new HashSet<int>();
+
+        // What the reader thread needs to spot button presses and thumb wheel turns. The worker
+        // puts a new object in place; the reader only reads it.
+        sealed class Live
+        {
+            public string Wpid;
+            public byte Reprog, Thumb;
+            public int[] Taken;
+            public bool ThumbTaken;
+            public int ThumbStep;
+        }
+        readonly Live[] live = new Live[8];
+
+        // Raised on the HID++ reader thread, so hand the work on at once.
+        public event Action<string, int[]> ButtonsChanged;   // wpid, the taken-over controls held down now
+        public event Action<string, int, int> ThumbTurned;    // wpid, rotation, counts per notch
 
         public LogiManager(Settings settings, Control invoker)
         {
@@ -201,6 +233,8 @@ namespace Illogic
                 }
                 catch (Exception ex) { Log.Write("Logitech devices: " + ex); }
             }
+            try { GiveBackAll(); }
+            catch (Exception ex) { Log.Write("Giving the buttons back: " + ex.Message); }
             CloseReceiver();
         }
 
@@ -217,12 +251,43 @@ namespace Illogic
 
         void OnNotification(byte[] r)
         {
+            if (r[0] == 0x11 && r.Length >= 10 && r[3] == 0 && r[1] >= 1 && r[1] <= 6 && OnInputEvent(r)) return;
             // Connection changes (HID++ 1.0 sub id 0x41) and feature events (software id 0).
             if (r[0] == 0x10 && r[2] == 0x41) Enqueue(delegate { OnConnection(r); });
             else if (r[0] == 0x11 && (r[3] & 0x0F) == 0) Enqueue(delegate { OnFeatureEvent(r); });
             // Replies to other programs' requests reach every open handle, ours included.
             else if (r[0] == 0x11 && r[2] != 0 && r[2] != 0xFF && (r[3] & 0x0F) != HidppReceiver.SwId && (r[3] >> 4) != 0)
                 Enqueue(delegate { OnOtherRequest(r); });
+        }
+
+        // Presses of taken-over buttons (event 0 of 0x1B04) and turns of a taken-over thumb wheel
+        // (event 0 of 0x2150), handled right here so a busy worker never delays them. Only what
+        // this app took over counts: another app's button events reach every open handle too.
+        bool OnInputEvent(byte[] r)
+        {
+            Live l = live[r[1]];
+            if (l == null || r[2] == 0) return false;
+            if (r[2] == l.Reprog)
+            {
+                // Up to four control ids that are held down now; none means all were let go.
+                var held = new List<int>();
+                for (int i = 4; i + 1 < r.Length && i < 12; i += 2)
+                {
+                    int cid = (r[i] << 8) | r[i + 1];
+                    if (cid != 0 && Array.IndexOf(l.Taken, cid) >= 0) held.Add(cid);
+                }
+                var h = ButtonsChanged;
+                if (h != null) h(l.Wpid, held.ToArray());
+                return true;
+            }
+            if (r[2] == l.Thumb && l.ThumbTaken)
+            {
+                int rotation = (short)((r[4] << 8) | r[5]);
+                var h = ThumbTurned;
+                if (h != null && rotation != 0) h(l.Wpid, rotation, l.ThumbStep);
+                return true;
+            }
+            return false;
         }
 
         // Another program changed a setting: read the device again so the page shows what the
@@ -294,11 +359,15 @@ namespace Illogic
             if (rx == null)
             {
                 devices.Clear();
+                taken.Clear(); thumbTaken.Clear();
+                for (int i = 0; i < live.Length; i++) LetGo(i);
                 nextPing = DateTime.UtcNow.AddSeconds(60);
                 Publish();
                 return;
             }
 
+            // Before connecting: while another Logitech app runs, nothing is taken over.
+            bool appChanged = CheckOtherApp();
             for (int n = 1; n <= 6; n++)
             {
                 byte[] pair = rx.ReadRegister(0xFF, 0x2B5, (byte)(0x20 + n - 1));
@@ -306,13 +375,13 @@ namespace Illogic
                 if (pair == null)
                 {
                     // An error reply means the slot is empty; a timeout tells us nothing.
-                    if (rx.LastError != 0x100 && d != null) devices.Remove(d);
+                    if (rx.LastError != 0x100 && d != null) { devices.Remove(d); Forget(n); }
                     continue;
                 }
                 string wpid = pair[3].ToString("X2") + pair[4].ToString("X2");
                 if (d == null || d.Wpid != wpid)
                 {
-                    if (d != null) devices.Remove(d);
+                    if (d != null) { devices.Remove(d); Forget(n); }
                     d = new LogiDevice { Slot = n, Wpid = wpid, Kind = pair[7] & 0x0F, Name = "Device " + n };
                     byte[] code = rx.ReadRegister(0xFF, 0x2B5, (byte)(0x40 + n - 1));
                     if (code != null && code.Length > 2 && code[1] > 0)
@@ -322,7 +391,7 @@ namespace Illogic
                 }
                 Connect(d, false);
             }
-            CheckOtherApp();
+            if (appChanged) foreach (var d in devices) ApplyRemaps(d, false);
             nextPing = DateTime.UtcNow.AddSeconds(60);
             nextBattery = DateTime.UtcNow.AddMinutes(5);
             Publish();
@@ -348,7 +417,12 @@ namespace Illogic
                 nextBattery = DateTime.UtcNow.AddMinutes(5);
                 foreach (var d in devices) if (d.Online && ReadBattery(d)) changed = true;
             }
-            if (DateTime.UtcNow >= nextAppCheck && CheckOtherApp()) changed = true;
+            if (DateTime.UtcNow >= nextAppCheck && CheckOtherApp())
+            {
+                // Another Logitech app started or quit: give back the buttons, or take them again.
+                changed = true;
+                foreach (var d in devices) ApplyRemaps(d, false);
+            }
             if (changed) Publish();
         }
 
@@ -406,7 +480,11 @@ namespace Illogic
             if (!d.Ready) return true;
             ReadState(d);
             ReadBattery(d);
-            if (reapply || !wasOnline) ApplySaved(d);
+            if (reapply || !wasOnline)
+            {
+                ApplySaved(d);
+                ApplyRemaps(d, true);   // a device forgets taken-over buttons when it reconnects
+            }
             return true;
         }
 
@@ -451,6 +529,13 @@ namespace Illogic
             }
             d.fThumb = Index(d, 0x2150);
             d.HasThumb = d.fThumb != 0;
+            if (d.HasThumb)
+            {
+                // Resolution in normal use and while taken over: their ratio is the counts per notch.
+                byte[] ti = Call(d, d.fThumb, 0);
+                int native = ti != null ? (ti[0] << 8) | ti[1] : 0, diverted = ti != null ? (ti[2] << 8) | ti[3] : 0;
+                if (native > 0 && diverted >= native) d.ThumbStep = diverted / native;
+            }
 
             d.fFn = Index(d, 0x40A3); d.fnFeature = 0x40A3;
             if (d.fFn == 0) { d.fFn = Index(d, 0x40A2); d.fnFeature = 0x40A2; }
@@ -473,11 +558,33 @@ namespace Illogic
 
             d.fPlatform = Index(d, 0x4531);
             ReadLayouts(d);
+            d.fReprog = Index(d, 0x1B04);
+            ReadControls(d);
             if (sawTimeout) return;   // it went to sleep part-way: read everything again next time
             d.Ready = true;
-            Log.Write(string.Format("{0} ({1}): DPI {2}, SmartShift {3}, invert {4}, thumb {5}, Fn {6:X4}, keys {7:X2}, layouts {8}",
+            Log.Write(string.Format("{0} ({1}): DPI {2}, SmartShift {3}, invert {4}, thumb {5}, Fn {6:X4}, keys {7:X2}, layouts {8}, controls {9}",
                 d.Name, d.Wpid, d.DpiList != null, d.HasSmartShift, d.HasInvert, d.HasThumb, d.HasFnLock ? d.fnFeature : 0, d.KeysSupported,
-                d.LayoutNames != null ? string.Join("/", d.LayoutNames) : "none"));
+                d.LayoutNames != null ? string.Join("/", d.LayoutNames) : "none",
+                d.Controls != null ? string.Join(" ", Array.ConvertAll(d.Controls, c => c.ToString("X2"))) : "none"));
+        }
+
+        // The buttons and keys the device lets a program take over (0x1B04 functions 0 and 1:
+        // flag 0x20 "divertable"), limited to the ones this app has names and pictures for.
+        void ReadControls(LogiDevice d)
+        {
+            d.Controls = null;
+            if (d.fReprog == 0) return;
+            byte[] count = Call(d, d.fReprog, 0);
+            if (count == null) { if (rx.LastError == 0x100) sawTimeout = true; return; }
+            var list = new List<int>();
+            for (int i = 0; i < count[0] && i < 32; i++)
+            {
+                byte[] r = Call(d, d.fReprog, 1, (byte)i);
+                if (r == null) { if (rx.LastError == 0x100) sawTimeout = true; return; }
+                int cid = (r[0] << 8) | r[1];
+                if ((r[4] & 0x20) != 0 && LogiControls.Known(cid)) list.Add(cid);
+            }
+            if (list.Count > 0) d.Controls = list.ToArray();
         }
 
         // OS bits in a 0x4531 platform descriptor, in the order names are picked and shown.
@@ -780,11 +887,205 @@ namespace Illogic
             }
         }
 
+        // ---------------- Buttons and keys ----------------
+
+        // The saved action for a button, key or the thumb wheel; "" when it does its own job.
+        public string GetAction(string wpid, string key)
+        {
+            string v;
+            lock (S.LogiValues) return S.LogiValues.TryGetValue(wpid + "." + key, out v) ? v : "";
+        }
+
+        // Saves what a button, key or the thumb wheel does ("" gives it its own job back), then
+        // takes it over or gives it back.
+        public void SetAction(LogiDevice d, string key, string action)
+        {
+            lock (S.LogiValues)
+            {
+                if (string.IsNullOrEmpty(action)) S.LogiValues.Remove(d.Wpid + "." + key);
+                else S.LogiValues[d.Wpid + "." + key] = action;
+            }
+            string wpid = d.Wpid;
+            Enqueue(delegate { foreach (var x in devices) if (x.Wpid == wpid) ApplyRemaps(x, false); });
+        }
+
+        // Takes over the buttons and keys that have an action and gives back the rest. In preview,
+        // or while another Logitech app runs, nothing is taken, and what this app took is given
+        // back. force: take over again what was taken before (after a reconnect the device has
+        // forgotten it).
+        void ApplyRemaps(LogiDevice d, bool force)
+        {
+            if (rx == null || !d.Online || !d.Ready) return;
+            bool allowed = !Program.Preview && otherApp == null;
+            HashSet<int> mine;
+            if (!taken.TryGetValue(d.Slot, out mine)) taken[d.Slot] = mine = new HashSet<int>();
+            if (d.Controls != null)
+                foreach (int cid in d.Controls)
+                {
+                    bool want = allowed && GetAction(d.Wpid, ButtonKey(cid)) != "";
+                    if (want && (force || !mine.Contains(cid)))
+                    {
+                        if (Divert(d, cid, true)) mine.Add(cid);
+                    }
+                    else if (!want && mine.Contains(cid))
+                    {
+                        Divert(d, cid, false);
+                        mine.Remove(cid);
+                    }
+                    else if (!want && allowed && !d.checkedTaken)
+                    {
+                        // Once per run: a copy of this app that crashed can leave a button taken
+                        // over, and then it does nothing. Give it back.
+                        byte[] r = Call(d, d.fReprog, 2, (byte)(cid >> 8), (byte)cid);
+                        if (r != null && (r[2] & 0x01) != 0 && Divert(d, cid, false))
+                            Log.Write(string.Format("{0}: gave back control {1:X4}, which was left taken over", d.Name, cid));
+                    }
+                }
+            if (d.HasThumb)
+            {
+                bool want = allowed && GetAction(d.Wpid, KThumbWheel) != "";
+                bool mineT = thumbTaken.Contains(d.Slot);
+                if (want && (force || !mineT))
+                {
+                    if (SetThumbReporting(d, 1)) thumbTaken.Add(d.Slot);
+                }
+                else if (!want && (mineT || (allowed && !d.checkedTaken && d.thumbDivert != 0)))
+                {
+                    SetThumbReporting(d, 0);
+                    thumbTaken.Remove(d.Slot);
+                }
+            }
+            if (allowed) d.checkedTaken = true;
+            UpdateLive(d);
+        }
+
+        // 0x1B04 setCidReporting: take over (0x03) or give back (0x02). Never "persistently"
+        // (0x0C), so restarting the device always brings its buttons back.
+        bool Divert(LogiDevice d, int cid, bool on)
+        {
+            if (Program.Preview || d.fReprog == 0) return false;
+            byte[] r = Call(d, d.fReprog, 3, (byte)(cid >> 8), (byte)cid, (byte)(on ? 0x03 : 0x02), 0, 0);
+            if (r == null)
+                Log.Write(string.Format("{0}: {1} control {2:X4} failed (error {3:X2})", d.Name, on ? "taking over" : "giving back", cid, rx.LastError));
+            return r != null;
+        }
+
+        // 0x2150 setThumbwheelReporting: 1 sends turns to this app, 0 scrolls sideways as usual.
+        bool SetThumbReporting(LogiDevice d, byte divert)
+        {
+            if (Program.Preview) return false;
+            byte[] r = Call(d, d.fThumb, 2, divert, (byte)(d.ThumbInverted ? 1 : 0));
+            if (r != null) d.thumbDivert = divert;
+            else Log.Write(string.Format("{0}: thumb wheel reporting {1} failed (error {2:X2})", d.Name, divert, rx.LastError));
+            return r != null;
+        }
+
+        void UpdateLive(LogiDevice d)
+        {
+            HashSet<int> mine;
+            taken.TryGetValue(d.Slot, out mine);
+            live[d.Slot] = new Live
+            {
+                Wpid = d.Wpid, Reprog = d.fReprog, Thumb = d.fThumb, ThumbStep = d.ThumbStep,
+                Taken = mine != null ? new List<int>(mine).ToArray() : new int[0],
+                ThumbTaken = thumbTaken.Contains(d.Slot),
+            };
+        }
+
+        // A device left this slot.
+        void Forget(int slot)
+        {
+            taken.Remove(slot);
+            thumbTaken.Remove(slot);
+            LetGo(slot);
+        }
+
+        // Stops reading a slot's buttons; any it reported held down count as let go.
+        void LetGo(int slot)
+        {
+            Live l = live[slot];
+            live[slot] = null;
+            var h = ButtonsChanged;
+            if (l != null && h != null) h(l.Wpid, new int[0]);
+        }
+
+        // On exit: hands back everything this app took over, so the buttons work normally at once.
+        void GiveBackAll()
+        {
+            for (int i = 0; i < live.Length; i++) LetGo(i);
+            if (rx == null) return;
+            foreach (var d in devices)
+            {
+                if (!d.Online) continue;
+                HashSet<int> mine;
+                if (taken.TryGetValue(d.Slot, out mine))
+                    foreach (int cid in mine)
+                        if (!Divert(d, cid, false) && rx.LastError == 0x100) break;   // asleep: it resets on its own
+                if (thumbTaken.Contains(d.Slot)) SetThumbReporting(d, 0);
+            }
+            taken.Clear();
+            thumbTaken.Clear();
+        }
+
         public void Dispose()
         {
             stopping = true;
             lock (jobs) Monitor.PulseAll(jobs);
-            worker.Join(2000);
+            worker.Join(5000);   // time to give the buttons back
         }
+    }
+
+    // The buttons and keys the app can take over: their names and what they do normally.
+    // Control ids come from the device (0x1B04); others are left alone.
+    static class LogiControls
+    {
+        // Stands for the thumb wheel, which has its own feature (0x2150) instead of a control id.
+        public const int ThumbWheel = 0x10000;
+
+        static readonly Dictionary<int, string[]> info = new Dictionary<int, string[]>
+        {
+            // MX Master mice
+            { 0x52, new[] { "Middle button", "Middle click" } },
+            { 0x53, new[] { "Back button", "Back" } },
+            { 0x56, new[] { "Forward button", "Forward" } },
+            { 0xC3, new[] { "Gesture button", null } },
+            { 0xC4, new[] { "Wheel mode button", "Switch wheel mode" } },
+            // ERGO K860: the media functions of F1 to F12, print screen, and three keys above the number pad
+            { 0xC7, new[] { "F1", "Brightness down" } },
+            { 0xC8, new[] { "F2", "Brightness up" } },
+            { 0xE0, new[] { "F3", "Task View" } },
+            { 0x100, new[] { "F4", "Switch apps" } },
+            { 0x6E, new[] { "F5", "Show desktop" } },
+            { 0xD4, new[] { "F6", "Search" } },
+            { 0xE4, new[] { "F7", "Previous track" } },
+            { 0xE5, new[] { "F8", "Play or pause" } },
+            { 0xE6, new[] { "F9", "Next track" } },
+            { 0xE7, new[] { "F10", "Mute" } },
+            { 0xE8, new[] { "F11", "Volume down" } },
+            { 0xE9, new[] { "F12", "Volume up" } },
+            { 0x0A, new[] { "Calculator key", "Calculator" } },
+            { 0xBF, new[] { "Print screen key", "Screenshot" } },
+            { 0xEA, new[] { "Menu key", "Right-click menu" } },
+            { 0x6F, new[] { "Lock key", "Lock the PC" } },
+        };
+
+        public static bool Known(int cid) { return info.ContainsKey(cid); }
+
+        public static string Name(int id)
+        {
+            string[] v;
+            if (id == ThumbWheel) return "Thumb wheel";
+            return info.TryGetValue(id, out v) ? v[0] : "Control " + id.ToString("X4");
+        }
+
+        // What it does when nothing is changed, or null when that isn't known.
+        public static string Normal(int id)
+        {
+            string[] v;
+            if (id == ThumbWheel) return "Scroll sideways";
+            return info.TryGetValue(id, out v) ? v[1] : null;
+        }
+
+        public static bool IsMouseButton(int cid) { return cid == 0x52 || cid == 0x53 || cid == 0x56 || cid == 0xC3 || cid == 0xC4; }
     }
 }

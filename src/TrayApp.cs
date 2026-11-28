@@ -15,6 +15,7 @@ namespace Illogic
         public readonly Settings S;
         readonly LitraManager litra = new LitraManager();
         readonly LogiManager logi;
+        readonly Remapper remap;
         readonly List<ToolStripMenuItem> miDevices = new List<ToolStripMenuItem>();
         readonly Dictionary<string, int> lastBattery = new Dictionary<string, int>();
         readonly NotifyIcon tray;
@@ -40,6 +41,7 @@ namespace Illogic
         public string LightDescription { get { return litra.Description; } }
         public bool LightConnected { get { return litra.Count > 0; } }
         public LogiManager Logi { get { return logi; } }
+        public Remapper Remap { get { return remap; } }
 
         public TrayApp(EventWaitHandle showEvent, bool showSettings)
         {
@@ -110,6 +112,10 @@ namespace Illogic
             // Mouse and keyboard on the Unifying receiver: found and set up in the background.
             logi = new LogiManager(S, invoker);
             logi.Changed += OnLogiChanged;
+            // Buttons and keys set to do something else.
+            remap = new Remapper(this, invoker);
+            logi.ButtonsChanged += remap.OnButtons;
+            logi.ThumbTurned += remap.OnThumb;
 
             pollTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             pollTimer.Tick += delegate { Poll(); };
@@ -647,8 +653,44 @@ namespace Illogic
             tray.Dispose();
             devWin.DestroyHandle();
             litra.Dispose();
+            remap.Dispose();
             logi.Dispose();
             ExitThread();
+        }
+
+        // ---------- Buttons and keys ----------
+
+        // One of Illogic's own actions, for a button or key set to run it.
+        public void RunCommand(string id)
+        {
+            switch (id)
+            {
+                case "light": if (LightConnected) SetLightManual(!lightOn); break;
+                case "preset": if (S.Presets.Count > 0) ApplyPreset((ActivePreset() + 1) % S.Presets.Count); break;
+                case "mic": ToggleMicMute(); break;
+                case "voice": SetVoiceOn(!S.VoiceOn); break;
+                case "settings": ShowSettings(); break;
+            }
+        }
+
+        // Mutes or unmutes the microphone the voice effects use, for every app.
+        void ToggleMicMute()
+        {
+            AudioDevice mic = PickVoiceMic(Audio.List(true).FindAll(d => !d.IsCableOutput));
+            int pct;
+            bool muted;
+            if (mic == null || !Audio.GetLevel(mic.Id, out pct, out muted)) return;
+            Audio.SetMute(mic.Id, !muted);
+            if (form != null && !form.IsDisposed) form.MicLevelChanged();
+        }
+
+        // The thumb wheel set to the light: a step brighter or dimmer, cooler or warmer.
+        public void NudgeLight(int brightness, int kelvin)
+        {
+            if (brightness != 0) SetBrightness(Math.Max(0, Math.Min(100, S.BrightnessPct + brightness)));
+            if (kelvin != 0) SetTemperature(Math.Max(2700, Math.Min(6500, S.TemperatureK + kelvin)));
+            UpdateUi();
+            if (form != null && !form.IsDisposed) form.ReloadLight();
         }
     }
 

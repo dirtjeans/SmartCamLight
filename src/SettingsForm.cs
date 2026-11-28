@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace Illogic
 {
-    class SettingsForm : Form, IMessageFilter
+    partial class SettingsForm : Form, IMessageFilter
     {
         readonly TrayApp app;
         bool loading;
@@ -99,6 +99,7 @@ namespace Illogic
             FormClosed += delegate
             {
                 Application.RemoveMessageFilter(this);
+                this.app.Remap.CancelCapture();
                 meterTimer.Stop();
                 if (recorder != null) recorder.Cancel();
                 if (player != null) player.Stop();
@@ -1102,9 +1103,9 @@ namespace Illogic
             string other = logi.OtherApp;
             var key = new System.Text.StringBuilder((logi.ReceiverFound ? "R" : "-") + other);
             foreach (var d in devs)
-                key.AppendFormat("|{0},{1},{2},{3},{4},{5},{6}{7}{8}{9},{10},{11}", d.Slot, d.Wpid, d.Ready, d.Protocol,
+                key.AppendFormat("|{0},{1},{2},{3},{4},{5},{6}{7}{8}{9},{10},{11},{12}", d.Slot, d.Wpid, d.Ready, d.Protocol,
                     d.DpiList != null ? d.DpiList.Length : 0, d.HasSmartShift, d.HasInvert, d.HasThumb, d.HasFnLock, d.KeysSupported, d.Name,
-                    d.LayoutNames != null ? string.Join("/", d.LayoutNames) : "");
+                    d.LayoutNames != null ? string.Join("/", d.LayoutNames) : "", d.Controls != null ? d.Controls.Length : 0);
             if (key.ToString() != devLayout)
             {
                 devLayout = key.ToString();
@@ -1142,6 +1143,8 @@ namespace Illogic
         void FillDevices(bool receiverFound, List<LogiDevice> devs, string otherApp)
         {
             devBindings.Clear();
+            app.Remap.CancelCapture();
+            remapEditor = null;
             devPage.SuspendLayout();
             devPage.ClearItems(1);
             if (!receiverFound)
@@ -1157,7 +1160,8 @@ namespace Illogic
                 var warn = devPage.Add(new Card(), 14);
                 warn.Add(new SettingRow(G.Info, otherApp + " is running",
                     "It sets most of these back a moment after you change them. To use them here, quit " + otherApp
-                    + (otherApp == "Logi Tune" ? ". Battery levels and Turn off keys still work." : ". Battery levels still work."), null));
+                    + (otherApp == "Logi Tune" ? ". Battery levels and Turn off keys still work." : ". Battery levels still work.")
+                    + " Changed mouse buttons and special keys wait until it quits.", null));
                 first = false;
             }
             foreach (LogiDevice dev in devs)
@@ -1168,6 +1172,7 @@ namespace Illogic
                 Bind(dev.Slot, d => head.SetText(d.Name, DeviceStatus(d)));
                 if (dev.Ready && dev.Protocol >= 2) AddDeviceRows(card, dev);
             }
+            AddKeyboardCard(devs, first ? 14 : 16);
 
             if (devs.Count > 0)
                 devPage.Add(new TextBlock(Program.Preview
@@ -1283,6 +1288,9 @@ namespace Illogic
                     Bind(dev.Slot, d => chip.Selected = (d.KeysDisabled & bit) != 0);
                 }
             }
+
+            AddMouseRemap(card, dev);
+            AddKeyRemap(card, dev);
         }
 
         // ================= General =================

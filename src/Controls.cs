@@ -852,7 +852,7 @@ namespace Illogic
         // A dropdown gives way in a narrow window so the label keeps a readable width.
         void FitAccessory(int width)
         {
-            if (!(accessory is DropDown)) return;
+            if (!(accessory is DropDown || accessory is ActionButton)) return;
             int room = width - TextLeft - Pad - Ui.Px(16) - Ui.Px(150);
             accessory.Width = Math.Max(Ui.Px(120), Math.Min(Ui.Px(280), room));
         }
