@@ -37,7 +37,9 @@ namespace Illogic
         // Microphone page
         const int MicPage = 2;
         bool audioLoaded;
-        Toggle tVoice, tMute;
+        Toggle tVoice, tMute, tAuto;
+        SettingRow rowGain;
+        string gainState = "";
         SettingRow rowVoice, rowTest, rowPresetInfo;
         OptionalRow rowCable;
         DropDown ddMic, ddOut;
@@ -53,9 +55,8 @@ namespace Illogic
         ClipPlayer player;
         float[] clip;
         int clipPeakDb;                 // the test clip's loudest moment, in dBFS
-        TestClip playing;
         FlatButton playingButton;
-        DateTime recordStart, playStart;
+        DateTime recordStart;
         const int TestSeconds = 5;
         // Devices page: rebuilt when devices come or go, otherwise only its values are updated.
         ScrollPage devPage;
@@ -810,6 +811,8 @@ namespace Illogic
         static string N(int v) { return v < 0 ? "−" + (-v) : v.ToString(); }
         static string Db(int v) { return (v > 0 ? "+" : "") + N(v) + " dB"; }
 
+        const string GainKnobText = "On a Yeti, the gain knob on the front sets the real recording level. Aim for input peaks in the green band, between −18 and −6 dB.";
+
         ScrollPage BuildMicPage()
         {
             var p = new ScrollPage();
@@ -855,9 +858,12 @@ namespace Illogic
             };
             tMute = new Toggle(true);
             tMute.Toggled += delegate { if (micLevelId != null && !Program.Preview) Audio.SetMute(micLevelId, tMute.Checked); };
+            tAuto = new Toggle(true);
+            tAuto.Toggled += delegate { app.SetAutoLevel(tAuto.Checked); LoadMicLevel(); };
+            lv.Add(new SettingRow(G.Volume, "Automatic level",
+                "Turns your level down at once when your voice gets too loud, and up slowly when it's too quiet. Works while Voice effects are on.", tAuto));
             lv.Add(new SettingRow(G.MicOff, "Mute", "Silences this microphone for every app", tMute));
-            lv.Add(new SettingRow(G.Info, "Gain knob",
-                "On a Yeti, the gain knob on the front sets the real recording level. Aim for input peaks in the green band, between −18 and −6 dB.", null));
+            rowGain = lv.Add(new SettingRow(G.Info, "Gain knob", GainKnobText, null));
 
             p.Add(Section("Test your voice"), 24);
             var test = p.Add(new Card(), 8);
@@ -912,6 +918,7 @@ namespace Illogic
                 if (loading) return;
                 app.S.Voice.Set(field, r.Slider.Value);
                 app.VoiceParamsChanged();
+                TestParamsChanged();
                 UpdateVoicePresets();
             };
             voiceRows.Add(r);
@@ -925,6 +932,7 @@ namespace Illogic
             foreach (var r in voiceRows) r.Invalidate();
             UpdateVoicePresets();
             RefreshVoice();
+            TestParamsChanged();
             UpdateTestButtons();
         }
 
@@ -973,12 +981,34 @@ namespace Illogic
             rowMicLevel.Slider.Value = pct;
             tMute.SetInstant(muted);
             loading = false;
-            rowMicLevel.Enabled = tMute.Enabled = ok;
-            rowMicLevel.Invalidate(); tMute.Invalidate();
+            if (tAuto.Checked != app.S.AutoLevel) tAuto.SetInstant(app.S.AutoLevel);
+            // While the automatic level is on, the slider only shows the level it picked.
+            rowMicLevel.Enabled = ok && !app.S.AutoLevel;
+            tMute.Enabled = ok;
+            rowMicLevel.Invalidate(); tMute.Invalidate(); tAuto.Invalidate();
+        }
+
+        // The automatic level moved this microphone's level.
+        public void MicLevelChanged(string id) { if (id == micLevelId) LoadMicLevel(); }
+
+        // Warns when the microphone overloads and nothing is fixing it.
+        void UpdateGainRow()
+        {
+            string state = !app.Overloading ? "" : !app.S.AutoLevel ? "hot" : app.LevelAtMinimum ? "floor" : "";
+            if (state == gainState) return;
+            gainState = state;
+            if (state == "hot")
+                rowGain.SetText("Your mic is overloading", "Your voice is hitting the top of the meter, which distorts it. Turn on Automatic level, or turn the input level or the gain knob down.");
+            else if (state == "floor")
+                rowGain.SetText("Your mic is overloading", "Automatic level is already as low as it goes. Turn the gain knob on your mic down.");
+            else
+                rowGain.SetText("Gain knob", GainKnobText);
+            pages[MicPage].Relayout();
         }
 
         void UpdateMeter()
         {
+            UpdateGainRow();
             if (recorder != null)
             {
                 meter.Push(VoiceEngine.ToDb(recorder.TakePeak()), -100, 0, 0);
@@ -986,17 +1016,10 @@ namespace Illogic
                 rowTest.SetText("Recording…", "Speak as you would in a call. " + Math.Max(1, left) + " s left.");
                 return;
             }
-            if (playing != null)
-            {
-                // Shows the levels the clip had at this point, measured when it was prepared.
-                int i = (int)((DateTime.UtcNow - playStart).TotalSeconds * Audio.Rate / TestClip.Block);
-                if (i >= 0 && i < playing.InDb.Length) meter.Push(playing.InDb[i], playing.OutDb[i], playing.CompDb[i], playing.DeEssDb[i]);
-                return;
-            }
-            var v = app.Voice;
-            if (v == null) { meter.Idle(); return; }
             float a, b, c, e;
-            v.TakeMeters(out a, out b, out c, out e);
+            if (player != null) player.Mixer.TakeMeters(out a, out b, out c, out e);
+            else if (app.Voice != null) app.Voice.TakeMeters(out a, out b, out c, out e);
+            else { meter.Idle(); return; }
             meter.Push(a, b, c, e);
         }
 
@@ -1022,22 +1045,33 @@ namespace Illogic
             UpdateTestButtons();
         }
 
+        // Plays the test clip in a loop. While it plays, the other button switches between the effects
+        // and the original without a break, and the button that's playing stops it.
         void TogglePlayback(bool effects, FlatButton button)
         {
-            if (player != null) { player.Stop(); return; }
+            if (player != null)
+            {
+                if (playingButton == button) player.Stop();
+                else { player.Mixer.Effects = effects; playingButton = button; UpdateTestButtons(); }
+                return;
+            }
             if (clip == null || recorder != null) return;
-            TestClip prepared = TestClip.Make(clip, effects ? app.S.Voice : null);
             ClipPlayer pl = null;
-            pl = new ClipPlayer(prepared.Samples, error => OnUi(delegate
+            pl = new ClipPlayer(clip, app.S.Voice, effects, error => OnUi(delegate
             {
                 if (player != pl) return;
-                player = null; playing = null; playingButton = null;
+                player = null; playingButton = null;
                 meter.Idle();
                 UpdateTestButtons(error);
             }));
-            player = pl; playing = prepared; playingButton = button;
-            playStart = DateTime.UtcNow.AddMilliseconds(40);   // the output's own buffer delays the sound a little
+            player = pl; playingButton = button;
             UpdateTestButtons();
+        }
+
+        // A voice setting or preset changed: a playing test clip follows at once.
+        void TestParamsChanged()
+        {
+            if (player != null) player.Mixer.SetParams(app.S.Voice);
         }
 
         // Runs on the UI thread, unless the window has gone.
@@ -1052,13 +1086,15 @@ namespace Illogic
         {
             bool busy = recorder != null;
             SetChip(btnRecord, busy ? "Stop" : clip != null ? "Record again" : "Record " + TestSeconds + " s", true);
-            SetChip(btnPlayFx, playingButton == btnPlayFx ? "Stop" : "Play with effects", clip != null && !busy && (player == null || playingButton == btnPlayFx));
-            SetChip(btnPlayDry, playingButton == btnPlayDry ? "Stop" : "Play original", clip != null && !busy && (player == null || playingButton == btnPlayDry));
+            SetChip(btnPlayFx, playingButton == btnPlayFx ? "Stop" : "Play with effects", clip != null && !busy);
+            SetChip(btnPlayDry, playingButton == btnPlayDry ? "Stop" : "Play original", clip != null && !busy);
             btnRecord.Parent.PerformLayout();
             if (current == MicPage) pages[MicPage].Relayout();
             if (error != null) rowTest.SetText("Record a test", error);
             else if (busy) { }
-            else if (player != null) rowTest.SetText("Playing", "Through " + DefaultOutputName() + ".");
+            else if (player != null)
+                rowTest.SetText(playingButton == btnPlayFx ? "Playing with effects" : "Playing the original",
+                    "It repeats until you click Stop. Click the other button to switch, or pick a preset or move a slider to hear the change. Through " + DefaultOutputName() + ".");
             else if (clip != null && clipPeakDb < -30)
                 // The compressor, gate and de-esser respond to level, so a very quiet clip hides most of what they do.
                 rowTest.SetText("Your clip is too quiet", "It peaks at " + N(clipPeakDb) + " dB, so most effects have little to work on. Turn up your mic's gain until your voice reaches the green band, then record again.");
@@ -1067,7 +1103,7 @@ namespace Illogic
             else if (clip != null && clipPeakDb >= -1)
                 rowTest.SetText("Your clip is too loud", "It hits 0 dB, so it may sound distorted. Turn your mic's gain down a little and record again.");
             else if (clip != null)
-                rowTest.SetText("Your test clip", "Play it with and without the effects. Change any setting and play it again to compare. It's never saved.");
+                rowTest.SetText("Your test clip", "Play it with or without the effects. It repeats, so you can switch presets while it plays. It's never saved.");
             else
                 rowTest.SetText("Record a test", "Record " + TestSeconds + " seconds, then play it back with and without the effects. The clip stays in memory and is never saved.");
         }

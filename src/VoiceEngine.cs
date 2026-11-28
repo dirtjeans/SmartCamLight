@@ -18,6 +18,8 @@ namespace Illogic
         int failed;
         Thread micThread, outThread;
         float inPeak, outPeak;     // largest sample since the last TakeMeters call
+        float levelPeak;           // largest input sample since the last TakeLevel call
+        volatile bool clipped;     // an input sample reached full scale since the last TakeLevel call
 
         // Raised once if a device fails or disappears, on an audio thread.
         public event Action<string> Failed;
@@ -58,6 +60,14 @@ namespace Illogic
             chain.TakeReduction(out compDb, out deEssDb);
         }
 
+        // The microphone's peak in dBFS, and whether it clipped, since the last call. The automatic
+        // level reads these, apart from the meters.
+        public void TakeLevel(out float peakDb, out bool clip)
+        {
+            peakDb = ToDb(levelPeak); levelPeak = 0;
+            clip = clipped; clipped = false;
+        }
+
         public static float ToDb(float peak) { return peak <= 1e-5f ? -100 : (float)(20 * Math.Log10(peak)); }
 
         public static float Peak(float[] buf, int offset, int n)
@@ -86,6 +96,8 @@ namespace Illogic
                         if (p != null) chain.Configure(p);
                         float pk = Peak(buf, 0, n);
                         if (pk > inPeak) inPeak = pk;
+                        if (pk > levelPeak) levelPeak = pk;
+                        if (pk >= 0.999f) clipped = true;
                         chain.Process(buf, 0, n);
                         pk = Peak(buf, 0, n);
                         if (pk > outPeak) outPeak = pk;
@@ -260,18 +272,96 @@ namespace Illogic
         }
     }
 
-    // Plays a mono clip through Windows' default speakers or headphones.
+    // The test clip's sound, block by block. It loops the clip and runs the voice effects on it all
+    // the time, so the effects' state is always warm. Switching between the effects and the
+    // original blends over 10 ms, and new settings apply from the next block.
+    // Fill runs on one thread; Effects and SetParams may be used from any thread.
+    sealed class ClipMixer
+    {
+        const int Fade = Audio.Rate / 200;          // 5 ms fade at each end of the clip, so the loop doesn't click
+        readonly float[] clip;
+        readonly VoiceChain chain;
+        VoiceParams pending;
+        volatile bool effects;
+        double mix;                                 // 0 = original, 1 = effects
+        int at;
+        float[] wet = new float[0];
+        float inPeak, outPeak, compDb, deEssDb;     // largest since the last TakeMeters call
+
+        public ClipMixer(float[] recording, VoiceParams p, bool effects)
+        {
+            clip = (float[])recording.Clone();
+            int f = Math.Min(Fade, clip.Length / 2);
+            for (int i = 0; i < f; i++)
+            {
+                float g = (float)i / f;
+                clip[i] *= g;
+                clip[clip.Length - 1 - i] *= g;
+            }
+            chain = new VoiceChain(p);
+            this.effects = effects;
+            mix = effects ? 1 : 0;
+        }
+
+        public bool Effects { get { return effects; } set { effects = value; } }
+
+        public void SetParams(VoiceParams p) { Interlocked.Exchange(ref pending, p.Clone()); }
+
+        // Levels in dBFS and reductions in dB since the last call. The reductions are 0 while the
+        // original plays.
+        public void TakeMeters(out float inDb, out float outDb, out float comp, out float deEss)
+        {
+            inDb = VoiceEngine.ToDb(inPeak); outDb = VoiceEngine.ToDb(outPeak); comp = compDb; deEss = deEssDb;
+            inPeak = outPeak = compDb = deEssDb = 0;
+        }
+
+        public void Fill(float[] dst, int n)
+        {
+            if (wet.Length < n) wet = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                dst[i] = clip[at];
+                if (++at == clip.Length) at = 0;
+            }
+            var p = Interlocked.Exchange(ref pending, null);
+            if (p != null) chain.Configure(p);
+            Array.Copy(dst, wet, n);
+            chain.Process(wet, 0, n);
+            float c, e;
+            chain.TakeReduction(out c, out e);
+
+            float pin = VoiceEngine.Peak(dst, 0, n);
+            double target = effects ? 1 : 0, step = 1.0 / (2 * Fade);
+            for (int i = 0; i < n; i++)
+            {
+                if (mix < target) mix = Math.Min(target, mix + step);
+                else if (mix > target) mix = Math.Max(target, mix - step);
+                dst[i] = (float)(mix * wet[i] + (1 - mix) * dst[i]);
+            }
+            float pout = VoiceEngine.Peak(dst, 0, n);
+            if (pin > inPeak) inPeak = pin;
+            if (pout > outPeak) outPeak = pout;
+            if (effects)
+            {
+                if (c > compDb) compDb = c;
+                if (e > deEssDb) deEssDb = e;
+            }
+        }
+    }
+
+    // Plays a test clip through Windows' default speakers or headphones, over and over until it's
+    // stopped. The effects run live (see ClipMixer), so a change is heard straight away.
     sealed class ClipPlayer
     {
         volatile bool stop;
-        float peak;
+        public readonly ClipMixer Mixer;
 
-        public float TakePeak() { float p = peak; peak = 0; return p; }
         public void Stop() { stop = true; }
 
-        // done(error) runs on the playback thread when the clip ends, is stopped or fails.
-        public ClipPlayer(float[] clip, Action<string> done)
+        // done(error) runs on the playback thread when playback is stopped or fails.
+        public ClipPlayer(float[] clip, VoiceParams p, bool effects, Action<string> done)
         {
+            Mixer = new ClipMixer(clip, p, effects);
             var t = new Thread(delegate ()
             {
                 string error = null;
@@ -282,25 +372,19 @@ namespace Illogic
                     AudioDevice dev = Audio.Default(false);
                     if (dev == null) throw new Exception("There's no speaker or headphone to play on.");
                     spk = new AudioStream(dev.Id, false, 2, 40);
+                    var mono = new float[Audio.Rate];
                     var stereo = new float[2 * Audio.Rate];
-                    int at = 0;
                     bool started = false;
                     while (!stop)
                     {
                         if (started) spk.Wait(200);
-                        int space = Math.Min(spk.Space, Audio.Rate);
-                        int n = Math.Min(space, clip.Length - at);
-                        if (n <= 0)
+                        int n = Math.Min(spk.Space, mono.Length);
+                        if (n > 0)
                         {
-                            if (at >= clip.Length && space >= spk.BufferFrames) break;   // everything has played
-                            if (!started) { spk.Start(); started = true; }
-                            continue;
+                            Mixer.Fill(mono, n);
+                            for (int i = 0; i < n; i++) stereo[2 * i] = stereo[2 * i + 1] = mono[i];
+                            spk.Write(stereo, n);
                         }
-                        for (int i = 0; i < n; i++) stereo[2 * i] = stereo[2 * i + 1] = clip[at + i];
-                        float pk = VoiceEngine.Peak(clip, at, n);
-                        if (pk > peak) peak = pk;
-                        spk.Write(stereo, n);
-                        at += n;
                         if (!started) { spk.Start(); started = true; }
                     }
                 }

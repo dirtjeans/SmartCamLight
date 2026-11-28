@@ -107,6 +107,8 @@ namespace Illogic
             lastCamList = CameraListKey();
             ApplyCameraSettings();
             lastAudioList = AudioListKey();
+            levelTimer.Tick += delegate { LevelTick(); };
+            levelTimer.Start();
             if (S.VoiceOn) RestartVoice();
 
             // Mouse and keyboard on the Unifying receiver: found and set up in the background.
@@ -452,8 +454,12 @@ namespace Illogic
         public void RestartVoice()
         {
             if (voice != null) { voice.Stop(); voice = null; }
-            voiceError = null;
-            if (S.VoiceOn)
+            voiceError = null; voiceMicId = null;
+            autoLevel = new AutoLevel();
+            // A preview never opens the microphone for the live effects: it would send to the same
+            // virtual microphone as the real app. Test your voice still works.
+            if (S.VoiceOn && Program.Preview) voiceError = "Preview mode: the live effects stay off.";
+            else if (S.VoiceOn)
             {
                 AudioDevice mic = PickVoiceMic(Audio.List(true)), output = PickVoiceOut(Audio.List(false));
                 // Without somewhere to send the result there's no point keeping the microphone open.
@@ -468,11 +474,55 @@ namespace Illogic
                         catch { }
                     };
                     voice = engine;
+                    voiceMicId = mic.Id;
                     voice.Start();
                     Log.Write("Voice effects: " + mic.Name + " -> " + output.Name);
                 }
             }
             UpdateUi();
+        }
+
+        // ---------- Automatic level ----------
+
+        AutoLevel autoLevel = new AutoLevel();
+        readonly System.Windows.Forms.Timer levelTimer = new System.Windows.Forms.Timer { Interval = 100 };
+        static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        string voiceMicId;                      // the microphone the running effects use
+        DateTime lastOverload = DateTime.MinValue;
+        bool levelAtMinimum;
+
+        // The microphone hit the top of its range in the last few seconds (only known while the effects run).
+        public bool Overloading { get { return (DateTime.UtcNow - lastOverload).TotalSeconds < 5; } }
+
+        // The automatic level wanted to cut, but the microphone's level was already as low as it goes.
+        public bool LevelAtMinimum { get { return levelAtMinimum; } }
+
+        public void SetAutoLevel(bool on)
+        {
+            S.AutoLevel = on;
+            S.Save();
+            autoLevel = new AutoLevel();
+            levelAtMinimum = false;
+        }
+
+        void LevelTick()
+        {
+            if (voice == null) return;
+            float peak; bool clipped;
+            voice.TakeLevel(out peak, out clipped);
+            if (clipped || peak >= -1) lastOverload = DateTime.UtcNow;
+            if (!S.AutoLevel || Program.Preview || voiceMicId == null) return;
+            float delta = autoLevel.Update(clock.Elapsed.TotalSeconds, peak, clipped);
+            if (delta == 0) return;
+            float db, lo, hi; bool hardware;
+            if (!Audio.GetLevelDb(voiceMicId, out db, out lo, out hi, out hardware)) return;
+            float to = Math.Max(lo, Math.Min(hi, db + delta));
+            levelAtMinimum = delta < 0 && db <= lo + 0.1f;
+            if (Math.Abs(to - db) < 0.1f) return;
+            Audio.SetLevelDb(voiceMicId, to);
+            autoLevel.Shift(to - db);
+            Log.Write(string.Format("Automatic level: {0:0.0} to {1:0.0} dB (peak {2:0.0} dBFS{3})", db, to, peak, clipped ? ", clipped" : ""));
+            if (form != null && !form.IsDisposed) form.MicLevelChanged(voiceMicId);
         }
 
         // The worker found a device, lost one, or read new values or battery levels.
@@ -644,6 +694,7 @@ namespace Illogic
             pollTimer.Stop(); refreshTimer.Stop();
             saveTimer.Stop(); S.Save();
             SensorMonitor.Stop();
+            levelTimer.Stop();
             if (voice != null) { voice.Stop(); voice = null; }
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;

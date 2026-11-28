@@ -16,8 +16,8 @@ Logi Tune's *Smart Activation* stopped working on recent Windows 11 builds. Olde
 - **Camera preview**: watch yourself on camera while you tune the light or the picture. With smart activation on, the light comes on with the preview, just as it will in a call. The camera only runs while the preview switch is on.
 - **Webcam settings**: brightness, contrast, saturation, hue, sharpness, white balance, exposure, gain, backlight compensation, zoom, focus, pan and tilt, with Auto where the camera supports it. Your values are re-applied whenever the camera reconnects.
 - **Voice effects**: low cut, de-popper, noise gate, mud cut, compressor, bass, presence and air, de-esser and a look-ahead limiter, with four presets (Natural, Broadcast, Warm radio, Bright podcast). Other apps hear the result through [VB-CABLE](https://vb-audio.com/Cable/), a free virtual microphone. Live meters show the input, output and gain reduction.
-- **Test your voice**: record five seconds and play them back with and without the effects. The clip stays in memory and is never saved.
-- **Microphone level and mute**: Windows' input level for your mic, beside the effects.
+- **Test your voice**: record five seconds and play them back in a loop. Switch between the effects and the original, or change presets, while it plays. The clip stays in memory and is never saved.
+- **Microphone level and mute**: Windows' input level for your mic, beside the effects. **Automatic level** turns it down at once when your voice gets too loud and up slowly when it's too quiet, and the page warns you when the mic overloads.
 - **Ignore list**: apps whose camera use shouldn't trigger the light.
 - **Mouse and keyboard settings** for Logitech devices on a Unifying receiver: pointer speed (DPI), SmartShift and how easily it frees the wheel, scroll direction for the main and thumb wheels, Fn lock, the keyboard layout (Windows or Mac), and turning off keys such as Caps Lock or the Windows key. A setting only shows up if the device supports it. Your choices are applied again whenever a device wakes up or reconnects.
 - **Keyboard layout**: a keyboard you also use with a Mac can come back set up for Mac keys. Each time it connects to this PC, Illogic sets it back to Windows, or to the layout you picked.
@@ -112,7 +112,8 @@ To try the interface without touching anything, start the app with `--preview`. 
 | Tray menu sliders | `src/TrayMenu.cs` |
 | Sound devices, Windows input level and mute (WASAPI) | `src/AudioDevices.cs` |
 | Voice effects and presets | `src/VoiceChain.cs` |
-| Live effects engine, test recording and playback | `src/VoiceEngine.cs`, `src/TestClip.cs` |
+| Live effects engine, test recording and looping playback | `src/VoiceEngine.cs` |
+| Automatic input level | `src/AutoLevel.cs` |
 | Settings window and custom controls | `src/SettingsForm.cs`, `src/Controls.cs` |
 | Theme, Mica backdrop and drawing (controls render with an alpha channel so the backdrop shows through) | `src/Ui.cs` |
 | Per-user install, Start menu entry and uninstaller | `install.ps1` |
