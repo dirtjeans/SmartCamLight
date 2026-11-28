@@ -561,13 +561,16 @@ namespace Illogic
                 int before;
                 bool known = lastBattery.TryGetValue(d.Wpid, out before);
                 if (d.Battery >= 0) lastBattery[d.Wpid] = d.Battery;
-                if (known && before > 10 && d.Battery >= 0 && d.Battery <= 10 && d.Charge == 0)
+                // Warn when it falls to 20% (the 5-20% step on devices that report steps), and again at 5%.
+                if (known && d.Battery >= 0 && d.Charge == 0 && (Crossed(before, d.Battery, 20) || Crossed(before, d.Battery, 5)))
                     tray.ShowBalloonTip(5000, d.Name + " battery is low",
-                        "It has " + d.BatteryText + " left. Charge it or change the batteries soon.", ToolTipIcon.Warning);
+                        "It has " + d.BatteryText + " left. Charge it or change the batteries " + (d.Battery <= 5 ? "now." : "soon."), ToolTipIcon.Warning);
             }
             UpdateUi();
             if (form != null && !form.IsDisposed) form.DevicesChanged();
         }
+
+        static bool Crossed(int before, int now, int level) { return before > level && now <= level; }
 
         // One line per paired mouse or keyboard, for the tray menu.
         static string DeviceLine(LogiDevice d)
