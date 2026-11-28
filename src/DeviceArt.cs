@@ -427,6 +427,16 @@ namespace Illogic
 
         int AddGroup(Matrix m) { groups.Add(m); return groups.Count - 1; }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { foreach (var m in groups) m.Dispose(); groups.Clear(); }
+            base.Dispose(disposing);
+        }
+
+        // Sizes follow the window, so they are rounded to whole pixels: each size is a font that
+        // stays cached, and a quarter-pixel step would make a new one at almost every width.
+        static Font Sized(string family, float pixels) { return Ui.FontAt(family, (float)Math.Round(pixels)); }
+
         static Matrix Turned(float pivotX, float pivotY, float degrees, float toX, float toY)
         {
             var m = new Matrix();
@@ -782,9 +792,9 @@ namespace Illogic
                         g.Restore(state);
                     }
 
-                Font font = Ui.FontAt(Ui.SmallFamily, Math.Max(Ui.Px(9), Math.Min(Ui.Px(12), unit * 0.33f)));
-                Font icons = Ui.FontAt(Ui.IconFamily, Math.Max(Ui.Px(9), Math.Min(Ui.Px(14), unit * 0.4f)));
-                Font tight = Ui.FontAt(Ui.SmallFamily, Math.Max(7 * Ui.S, Math.Min(font.Size - Ui.S, unit * 0.27f)));
+                Font font = Sized(Ui.SmallFamily, Math.Max(Ui.Px(9), Math.Min(Ui.Px(12), unit * 0.33f)));
+                Font icons = Sized(Ui.IconFamily, Math.Max(Ui.Px(9), Math.Min(Ui.Px(14), unit * 0.4f)));
+                Font tight = Sized(Ui.SmallFamily, Math.Max(7 * Ui.S, Math.Min(font.Size - Ui.S, unit * 0.27f)));
                 bool faces = unit >= Ui.Px(14);
                 for (int i = 0; i < keys.Count; i++)
                 {
@@ -826,7 +836,7 @@ namespace Illogic
                     if (k.Glyph != null)
                     {
                         // Short keys (a laptop's arrows) get a smaller icon.
-                        Font gf = h < icons.Size * 1.6f ? Ui.FontAt(Ui.IconFamily, Math.Max(Ui.Px(7), h * 0.62f)) : icons;
+                        Font gf = h < icons.Size * 1.6f ? Sized(Ui.IconFamily, Math.Max(Ui.Px(7), Math.Min(Ui.Px(14), h * 0.62f))) : icons;
                         Ui.Glyph(g, k.Glyph, gf, text, tr);
                     }
                     else if (!string.IsNullOrEmpty(k.Label))

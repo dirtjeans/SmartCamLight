@@ -41,7 +41,8 @@ namespace Illogic
         {
             Path = path;
             shortPipe = new HidPipe(shortPath, OnReport, OnLost);
-            longPipe = new HidPipe(longPath, OnReport, OnLost);
+            try { longPipe = new HidPipe(longPath, OnReport, OnLost); }
+            catch { shortPipe.Dispose(); throw; }   // don't leave its handle and reader thread behind
         }
 
         public bool IsLost { get { return lost; } }
@@ -191,6 +192,7 @@ namespace Illogic
             lost = true;
             shortPipe.Dispose();
             longPipe.Dispose();
+            replied.Dispose();   // both readers have stopped, so nothing sets it now
         }
     }
 
@@ -306,8 +308,9 @@ namespace Illogic
         public void Dispose()
         {
             stop.Set();
-            if (Thread.CurrentThread != reader) reader.Join(1000);
+            bool ended = Thread.CurrentThread != reader && reader.Join(1000);
             h.Dispose();
+            if (ended) stop.Dispose();
         }
 
         // Every HID device interface path present on the system.

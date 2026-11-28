@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -371,6 +372,24 @@ namespace Illogic
             int dt = ((int)flags & 0xFFFF) | DT_NOPREFIX | DT_END_ELLIPSIS;
             if ((dt & DT_WORDBREAK) == 0) dt |= DT_SINGLELINE;
             RawText(g, text, f, c, r, dt);
+        }
+
+        // Shows a menu under a control and disposes the menu once it closes. If the control goes away
+        // first (a page rebuilt while the menu was open), the menu closes with it. The dispose goes
+        // through the UI thread's queue, not through a control that may be gone by then: calling
+        // BeginInvoke on a disposed control from a menu's Closed event ends the app.
+        public static void ShowMenu(ContextMenuStrip menu, Control anchor, Point at)
+        {
+            SynchronizationContext ui = SynchronizationContext.Current;
+            EventHandler gone = delegate { menu.Close(); };
+            anchor.Disposed += gone;
+            menu.Closed += delegate
+            {
+                anchor.Disposed -= gone;
+                if (ui != null) ui.Post(delegate { menu.Dispose(); }, null);
+                else menu.Dispose();
+            };
+            menu.Show(anchor, at);
         }
 
         // Disposes controls once the current event has been handled: one of them may be its sender.

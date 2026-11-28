@@ -15,10 +15,14 @@ namespace Illogic
         public readonly string Id, Group, Label;
         public readonly int[] Keys;   // a key combination to press, or null
         public readonly int Mouse;    // a mouse button to press: 1 middle, 2 back, 3 forward; 0 none
+        // The keys are pressed and let go at once, when the button goes down, instead of being
+        // held with it. Task View closes when its keys are let go, so it has to be a tap to stay
+        // open; the next click closes it.
+        public readonly bool Tap;
 
-        public Command(string id, string group, string label, int[] keys, int mouse)
+        public Command(string id, string group, string label, int[] keys, int mouse, bool tap = false)
         {
-            Id = id; Group = group; Label = label; Keys = keys; Mouse = mouse;
+            Id = id; Group = group; Label = label; Keys = keys; Mouse = mouse; Tap = tap;
         }
 
         public const string GroupMouse = "Mouse", GroupEdit = "Edit", GroupWindows = "Windows", GroupMedia = "Media", GroupApp = Program.Name;
@@ -39,7 +43,7 @@ namespace Illogic
             new Command("redo", GroupEdit, "Redo", new[] { 0x11, 0x59 }, 0),
             new Command("selectall", GroupEdit, "Select all", new[] { 0x11, 0x41 }, 0),
 
-            new Command("taskview", GroupWindows, "Task View", new[] { 0x5B, 0x09 }, 0),
+            new Command("taskview", GroupWindows, "Task View", new[] { 0x5B, 0x09 }, 0, true),
             new Command("desktop", GroupWindows, "Show desktop", new[] { 0x5B, 0x44 }, 0),
             new Command("desknext", GroupWindows, "Next desktop", new[] { 0x5B, 0x11, 0x27 }, 0),
             new Command("deskprev", GroupWindows, "Previous desktop", new[] { 0x5B, 0x11, 0x25 }, 0),
@@ -574,6 +578,18 @@ namespace Illogic
             done(keys);
         }
 
+        // Windows removes a low-level hook without a word when it is slow to answer, which is more
+        // likely while the PC is busy waking up. Putting it back after waking or unlocking keeps
+        // changed keys working. UI thread.
+        public void Rehook()
+        {
+            if (!hook.Running) return;
+            hook.Stop();
+            swallowed.Clear();
+            Post(ReleaseKeys);
+            UpdateHook();
+        }
+
         void UpdateHook()
         {
             if (keyTable.Count > 0 || captureMode != 0)
@@ -762,6 +778,7 @@ namespace Illogic
         {
             RemapAction a;
             if (!heldKeys.TryGetValue(key, out a)) return;
+            if (a.Kind == RemapAction.Kinds.Command && a.Cmd.Tap) return;   // one tap per press
             int[] k = a.Kind == RemapAction.Kinds.Keys ? a.Keys : a.Cmd != null ? a.Cmd.Keys : null;
             if (k != null) InputSender.Keys(new[] { k[k.Length - 1] }, true);   // the key repeats, as it would if typed
         }
@@ -788,8 +805,8 @@ namespace Illogic
             heldButtons.Clear();
         }
 
-        // Keys and mouse buttons are held for as long as the button or key is; everything else
-        // happens once, on the press.
+        // Keys and mouse buttons are held for as long as the button or key is; everything else,
+        // and commands that tap their keys, happens once, on the press.
         void Press(RemapAction a)
         {
             switch (a.Kind)
@@ -799,7 +816,8 @@ namespace Illogic
                     break;
                 case RemapAction.Kinds.Command:
                     Command c = a.Cmd;
-                    if (c.Keys != null) InputSender.Keys(c.Keys, true);
+                    if (c.Keys != null && c.Tap) InputSender.Tap(c.Keys);
+                    else if (c.Keys != null) InputSender.Keys(c.Keys, true);
                     else if (c.Mouse != 0) InputSender.MouseButton(c.Mouse, true);
                     else if (c.Id == "lock") LockWorkStation();
                     else OnUi(delegate { app.RunCommand(c.Id); });
@@ -816,7 +834,7 @@ namespace Illogic
             if (a.Kind == RemapAction.Kinds.Keys) InputSender.Keys(a.Keys, false);
             else if (a.Kind == RemapAction.Kinds.Command)
             {
-                if (a.Cmd.Keys != null) InputSender.Keys(a.Cmd.Keys, false);
+                if (a.Cmd.Keys != null && !a.Cmd.Tap) InputSender.Keys(a.Cmd.Keys, false);
                 else if (a.Cmd.Mouse != 0) InputSender.MouseButton(a.Cmd.Mouse, false);
             }
         }
@@ -838,12 +856,12 @@ namespace Illogic
         static void Open(string target)
         {
             string t = Environment.ExpandEnvironmentVariables(target.Trim());
-            try { Process.Start(new ProcessStartInfo(t) { UseShellExecute = true }); }
+            try { using (Process.Start(new ProcessStartInfo(t) { UseShellExecute = true })) { } }   // may be null; the handle isn't needed
             catch (Exception ex)
             {
                 string file, args;
                 if (SplitCommand(t, out file, out args))
-                    try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); return; }
+                    try { using (Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true })) { } return; }
                     catch { }
                 Log.Write("Could not open " + t + ": " + ex.Message);
             }

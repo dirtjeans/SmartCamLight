@@ -316,6 +316,7 @@ namespace Illogic
             for (int i = offset; i < offset + count; i++)
             {
                 double x = buf[i];
+                if (!(Math.Abs(x) <= 1e6)) x = 0;   // a NaN or infinity from a driver would stay in the filters for good
 
                 if (hpOn)
                 {
@@ -413,7 +414,12 @@ namespace Illogic
 
             hp.Flush(); mud.Flush(); bass.Flush(); presence.Flush(); air.Flush(); sibBand.Flush();
             popLowDet.Flush(); popRestDet.Flush(); popSplit.Flush(); sibSplit.Flush();
-            if (Math.Abs(hp1Y) < 1e-25) hp1Y = 0;
+            // The level followers decay toward zero in silence (a muted mic sends zeros) and would
+            // end up as denormals, which are slow on some processors.
+            hp1Y = Tiny(hp1Y); popLowEnv = Tiny(popLowEnv); popRestEnv = Tiny(popRestEnv); gateEnv = Tiny(gateEnv);
+            cY1 = Tiny(cY1); cYl = Tiny(cYl); sibEnv = Tiny(sibEnv); fullEnv = Tiny(fullEnv); deEssGr = Tiny(deEssGr);
         }
+
+        static double Tiny(double v) { return Math.Abs(v) < 1e-25 ? 0 : v; }
     }
 }

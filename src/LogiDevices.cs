@@ -16,6 +16,9 @@ namespace Illogic
         public int Protocol;                // HID++ major version (1 = old device without features)
 
         public int Battery = -1;            // percent, -1 unknown
+        // Most of these devices report only a few steps (100, 50, 20 and 5% on the MX Master 3 and
+        // K860), so Battery is the top of a range and this is its bottom; -1 when Battery is exact.
+        public int BatteryFloor = -1;
         public int Charge;                  // 0 discharging, 1 charging, 2 full
 
         public int[] DpiList;               // null: no DPI control
@@ -65,6 +68,19 @@ namespace Illogic
         public bool HasSettings { get { return DpiList != null || HasSmartShift || HasInvert || HasThumb || HasFnLock || KeysSupported != 0 || LayoutIds != null || Controls != null; } }
 
         public LogiDevice Copy() { return (LogiDevice)MemberwiseClone(); }
+
+        // "over 50%", "20-50%", "under 5%", or "85%" when the device reports the exact level.
+        public string BatteryText
+        {
+            get
+            {
+                if (Battery < 0) return "";
+                if (BatteryFloor < 0) return Battery + "%";
+                if (Battery >= 100) return "over " + BatteryFloor + "%";
+                if (BatteryFloor == 0) return "under " + Battery + "%";
+                return BatteryFloor + "–" + Battery + "%";
+            }
+        }
 
         public static readonly int[] KeyBits = { 0x01, 0x02, 0x04, 0x08, 0x10 };
         public static readonly string[] KeyNames = { "Caps Lock", "Num Lock", "Scroll Lock", "Insert", "Windows key" };
@@ -229,7 +245,9 @@ namespace Illogic
                 try
                 {
                     if (job != null) job();
-                    else Periodic();
+                    // Its checks keep their own times. It runs after jobs too, because the tray
+                    // app's rescan every 10 seconds means the wait above almost never runs out.
+                    Periodic();
                 }
                 catch (Exception ex) { Log.Write("Logitech devices: " + ex); }
             }
@@ -434,6 +452,7 @@ namespace Illogic
             bool link = (r[4] & 0x40) == 0;
             if (!link)
             {
+                ReleaseHeld(d.Slot);   // a button held down as it went to sleep counts as let go
                 if (d.Online) { d.Online = false; Publish(); }
                 return;
             }
@@ -456,7 +475,9 @@ namespace Illogic
             else if (idx == d.fVoltage) ParseVoltage(d, data);
             else if (idx == d.fPlatform && d.LayoutIds != null) ReadLayout(d);   // keys pressed to switch the layout
             else known = false;
-            if (!d.Online) { d.Online = true; known = true; }   // it is talking, so it is awake
+            // It is talking, so it is awake, and the connection event was missed. A device
+            // forgets taken-over buttons while asleep, so connect it properly.
+            if (!d.Online) { Connect(d, true); known = true; }
             if (known) Publish();
         }
 
@@ -699,16 +720,27 @@ namespace Illogic
 
         static void ParseBatteryStatus(LogiDevice d, byte[] r)
         {
-            // level %, next level %, status: 0 discharging, 1 charging, 2 almost full, 3 full, 4 slow charge
-            if (r[0] > 0) d.Battery = Math.Min(100, (int)r[0]);
+            // level %, next level %, status: 0 discharging, 1 charging, 2 almost full, 3 full, 4 slow charge.
+            // The level is a step, and the device tells us again when it falls to the next one, so the
+            // charge lies between the two. Steps 5% apart or closer count as exact.
+            if (r[0] > 0)
+            {
+                d.Battery = Math.Min(100, (int)r[0]);
+                d.BatteryFloor = r[1] < r[0] && r[0] - r[1] > 5 ? r[1] : -1;
+            }
             d.Charge = r[2] == 3 ? 2 : (r[2] == 1 || r[2] == 2 || r[2] == 4) ? 1 : 0;
         }
 
         static void ParseUnified(LogiDevice d, byte[] r)
         {
             // state of charge %, level flags (8 full, 4 good, 2 low, 1 critical), charging status
-            if (r[0] > 0) d.Battery = Math.Min(100, (int)r[0]);
-            else d.Battery = (r[1] & 8) != 0 ? 100 : (r[1] & 4) != 0 ? 50 : (r[1] & 2) != 0 ? 20 : (r[1] & 1) != 0 ? 5 : d.Battery;
+            if (r[0] > 0) { d.Battery = Math.Min(100, (int)r[0]); d.BatteryFloor = -1; }
+            else if ((r[1] & 0x0F) != 0)
+            {
+                // No percentage, only a level: show it as a range.
+                d.Battery = (r[1] & 8) != 0 ? 100 : (r[1] & 4) != 0 ? 50 : (r[1] & 2) != 0 ? 20 : 5;
+                d.BatteryFloor = (r[1] & 8) != 0 ? 50 : (r[1] & 4) != 0 ? 20 : (r[1] & 2) != 0 ? 5 : 0;
+            }
             d.Charge = r[2] == 3 ? 2 : (r[2] == 1 || r[2] == 2) ? 1 : 0;
         }
 
@@ -728,7 +760,7 @@ namespace Illogic
                         pct = p0 + (p1 - p0) * (mv - v0) / (v1 - v0);
                         break;
                     }
-            if (mv > 0) d.Battery = pct;
+            if (mv > 0) { d.Battery = pct; d.BatteryFloor = -1; }   // an estimate, but a smooth one
             d.Charge = (r[2] & 0x80) == 0 ? 0 : (r[2] & 0x03) == 2 ? 2 : 1;
         }
 
@@ -1003,8 +1035,14 @@ namespace Illogic
         // Stops reading a slot's buttons; any it reported held down count as let go.
         void LetGo(int slot)
         {
-            Live l = live[slot];
+            ReleaseHeld(slot);
             live[slot] = null;
+        }
+
+        // Any buttons of this slot that are held down count as let go.
+        void ReleaseHeld(int slot)
+        {
+            Live l = live[slot];
             var h = ButtonsChanged;
             if (l != null && h != null) h(l.Wpid, new int[0]);
         }

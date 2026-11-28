@@ -209,6 +209,10 @@ namespace Illogic
 
     static class Log
     {
+        static readonly object sync = new object();
+
+        // Several threads write here. At 512 KB the log moves to .old.log, so the lines just before
+        // a problem are kept.
         public static void Write(string msg)
         {
             try
@@ -219,8 +223,18 @@ namespace Illogic
                     Directory.CreateDirectory(Settings.Dir);
                     path = Path.Combine(Settings.Dir, Program.Name.ToLowerInvariant() + ".log");
                 }
-                if (File.Exists(path) && new FileInfo(path).Length > 512 * 1024) File.Delete(path);
-                File.AppendAllText(path, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + Environment.NewLine);
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + Environment.NewLine;
+                lock (sync)
+                {
+                    var info = new FileInfo(path);
+                    if (info.Exists && info.Length > 512 * 1024)
+                    {
+                        string old = Path.ChangeExtension(path, ".old.log");
+                        File.Delete(old);
+                        File.Move(path, old);
+                    }
+                    File.AppendAllText(path, line);
+                }
             }
             catch { }
         }

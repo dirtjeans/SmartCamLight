@@ -19,6 +19,7 @@ namespace Illogic
         readonly Thread thread;
         readonly object sync = new object();
         volatile bool stop;
+        volatile IMFMediaSource liveSource;   // for Dispose, when the camera hangs
         Bitmap frame;
 
         public volatile string Error;   // set when the camera could not be started, or was lost
@@ -64,7 +65,15 @@ namespace Illogic
         {
             stop = true;
             Changed = null;
-            if (thread.IsAlive) thread.Join(1500);   // a frame arrives every few milliseconds, so this is quick
+            // A frame arrives every few milliseconds, so this is quick. A camera that hangs never
+            // returns a frame: shutting its source down ends the wait, so the thread lets go of it.
+            // Media Foundation sources may be shut down from any thread.
+            if (thread.IsAlive && !thread.Join(1500))
+            {
+                IMFMediaSource s = liveSource;
+                try { if (s != null) s.Shutdown(); } catch { }
+                if (!thread.Join(500)) Log.Write("Camera preview: the camera stopped answering");
+            }
             lock (sync)
             {
                 if (frame != null) { frame.Dispose(); frame = null; }
@@ -101,6 +110,7 @@ namespace Illogic
                 k = SymbolicLink;
                 Check(a.SetString(ref k, link));
                 Check(MFCreateDeviceSource(a, out source));
+                liveSource = source;
                 Marshal.ReleaseComObject(a);
 
                 Check(MFCreateAttributes(out a, 1));
@@ -154,6 +164,7 @@ namespace Illogic
             }
             finally
             {
+                liveSource = null;
                 try { if (reader != null) Marshal.ReleaseComObject(reader); } catch { }
                 try { if (source != null) { source.Shutdown(); Marshal.ReleaseComObject(source); } } catch { }
                 if (started) MFShutdown();

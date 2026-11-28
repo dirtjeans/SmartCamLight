@@ -108,8 +108,7 @@ namespace Illogic
             }
             MenuRenderer.Apply(menu, Ui.S);
             menu.MinimumSize = new Size(Math.Max(Ui.Px(220), at.Width), 0);
-            menu.Closed += delegate { BeginInvoke((MethodInvoker)menu.Dispose); };
-            menu.Show(anchor, new Point(at.Left, at.Bottom + Ui.Px(4)));
+            Ui.ShowMenu(menu, anchor, new Point(at.Left, at.Bottom + Ui.Px(4)));
         }
 
         // ---------------- Editors ----------------

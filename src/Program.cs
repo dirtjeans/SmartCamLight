@@ -46,11 +46,18 @@ namespace Illogic
                 Application.SetCompatibleTextRenderingDefault(false);
                 Ui.Init();
                 Application.ThreadException += delegate (object s, ThreadExceptionEventArgs e) { Log.Write("Unhandled: " + e.Exception); };
-                AppDomain.CurrentDomain.UnhandledException += delegate (object s, UnhandledExceptionEventArgs e) { Log.Write("Fatal: " + e.ExceptionObject); };
+                TrayApp app = null;
+                AppDomain.CurrentDomain.UnhandledException += delegate (object s, UnhandledExceptionEventArgs e)
+                {
+                    Log.Write("Fatal: " + e.ExceptionObject);
+                    // The app is about to end: give the mouse buttons and keys back, so they don't
+                    // stay dead until the device reconnects.
+                    if (app != null) app.GiveBackDevices();
+                };
 
                 bool tray = Has(args, "--tray");
                 Log.Write("Starting" + (tray ? " (tray)" : "") + (Preview ? " (preview)" : ""));
-                var app = new TrayApp(showEvent, !tray);
+                app = new TrayApp(showEvent, !tray);
                 DevStarted(app, args);
                 Application.Run(app);
             }

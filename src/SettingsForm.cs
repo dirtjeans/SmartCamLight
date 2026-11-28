@@ -77,12 +77,14 @@ namespace Illogic
         PreviewPane paneLight, paneCam;
         Card previewCardLight, previewCardCam;
 
+        static Icon windowIcon;
+
         public SettingsForm(TrayApp app)
         {
             this.app = app;
             AutoScaleMode = AutoScaleMode.None;
             Text = Program.Preview ? Program.Name + " (preview)" : Program.Name;
-            Icon = IconArt.MakeIcon(32, true, false, false);
+            Icon = windowIcon ?? (windowIcon = IconArt.MakeIcon(32, true, false, false));   // one for every window: closing a form doesn't free its icon
             StartPosition = FormStartPosition.Manual;
 
             // Open on the monitor the pointer is on, at that monitor's scale.
@@ -153,7 +155,7 @@ namespace Illogic
         // ================= Camera preview =================
 
         // Turns the live preview on or off. It uses the camera chosen on the Camera page.
-        void SetPreview(bool on)
+        void SetPreview(bool on, bool scroll = true)
         {
             StopFeed();
             feedNotice = null;
@@ -173,7 +175,16 @@ namespace Illogic
             // The preview counts as camera use, so smart activation lights you the way it will in a call.
             app.SetPreviewActive(feed != null);
             SyncPreview(false);
-            if (on && current >= 0) pages[current].EnsureVisible(current == 1 ? previewCardCam : previewCardLight);
+            if (on && scroll && current >= 0) pages[current].EnsureVisible(current == 1 ? previewCardCam : previewCardLight);
+        }
+
+        // The camera runs only while the Light or Camera page shows the preview, so it isn't busy
+        // (and lighting you) behind the other pages. Coming back starts it again.
+        void PausePreview(bool pause)
+        {
+            if (!previewOn) return;
+            if (pause && feed != null) { StopFeed(); app.SetPreviewActive(false); SyncPreview(true); }
+            else if (!pause && feed == null) SetPreview(true, false);
         }
 
         public bool PreviewOn { get { return previewOn; } }
@@ -227,8 +238,13 @@ namespace Illogic
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            // A minimized window should not keep the camera busy.
-            if (WindowState == FormWindowState.Minimized && previewOn) SetPreview(false);
+            // A minimized window should not keep the camera busy, or redraw the meters nobody sees.
+            if (WindowState == FormWindowState.Minimized)
+            {
+                if (previewOn) SetPreview(false);
+                meterTimer.Stop();
+            }
+            else if (current == MicPage && !meterTimer.Enabled && IsHandleCreated) meterTimer.Start();
         }
 
         // Rebuilds the interface after the theme or the display scale changed. All state lives in
@@ -339,6 +355,7 @@ namespace Illogic
             if (i == 1 && !camLoaded) LoadCameras();
             if (i == MicPage) { if (!audioLoaded) LoadAudioDevices(); else LoadMicLevel(); meterTimer.Start(); }
             else { meterTimer.Stop(); meter.Idle(); }
+            PausePreview(i != 0 && i != 1);
             if (i == DevicesPage) DevicesChanged();
             pages[i].Relayout();
             if (animate) pages[i].PlayEntrance();
@@ -1169,7 +1186,7 @@ namespace Illogic
             if (!d.Online && !d.Ready) return "Asleep or turned off. Move it or press a key to wake it.";
             if (d.Protocol == 1) return d.KindName + ". It's too old for " + Program.Name + " to change its settings.";
             if (!d.Online) return d.KindName + " · asleep or off. Changes apply when it wakes.";
-            string s = d.KindName + (d.Battery >= 0 ? " · battery " + d.Battery + "%" : " · connected");
+            string s = d.KindName + (d.Battery >= 0 ? " · battery " + d.BatteryText : " · connected");
             if (d.Charge == 1) s += ", charging";
             else if (d.Charge == 2) s += ", charged";
             if (d.Ready && !d.HasSettings) s += ". It has no settings to change.";

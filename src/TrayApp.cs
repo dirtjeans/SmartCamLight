@@ -106,7 +106,7 @@ namespace Illogic
             SetPower(S.SmartActivation ? cameraInUse : S.LightOn);
             lastCamList = CameraListKey();
             ApplyCameraSettings();
-            lastAudioList = AudioListKey();
+            lastAudioList = AudioListKey(Audio.List(true), Audio.List(false));
             levelTimer.Tick += delegate { LevelTick(); };
             levelTimer.Start();
             if (S.VoiceOn) RestartVoice();
@@ -135,6 +135,7 @@ namespace Illogic
 
             devWin = new DeviceChangeWindow(delegate { debounceTimer.Stop(); debounceTimer.Start(); });
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
 
             themeTimer = new System.Windows.Forms.Timer { Interval = 400 };
             themeTimer.Tick += delegate { themeTimer.Stop(); ApplyThemeChange(); };
@@ -343,15 +344,19 @@ namespace Illogic
                     ApplyCameraSettings();
                     if (form != null) form.CameraListChanged();
                 }
-                string audio = AudioListKey();
-                if (audio != lastAudioList)
+                List<AudioDevice> mics = Audio.List(true), outs = Audio.List(false);
+                string audio = AudioListKey(mics, outs);
+                bool listChanged = audio != lastAudioList;
+                if (listChanged) { lastAudioList = audio; Log.Write("Sound devices changed"); }
+                if (S.VoiceOn)
                 {
-                    lastAudioList = audio;
-                    Log.Write("Sound devices changed");
-                    if (S.VoiceOn) RestartVoice();     // picks up a newly installed VB-CABLE or a reconnected mic
-                    if (form != null) form.AudioDevicesChanged();
+                    // Restart only when the effects should use another mic or output (one was
+                    // plugged in or out, VB-CABLE was installed, or Windows' default changed), so a
+                    // headset connecting doesn't cut into a call. After a failure, wait longer each time.
+                    string want = VoiceDevicesKey(PickVoiceMic(mics), PickVoiceOut(outs));
+                    if (voice != null ? want != voiceDevices : listChanged || DateTime.UtcNow >= voiceRetryAt) RestartVoice();
                 }
-                else if (S.VoiceOn && voice == null) RestartVoice();
+                if (listChanged && form != null) form.AudioDevicesChanged();
                 logi.Rescan(force);   // reopens the receiver after it was plugged back in
                 UpdateUi();
             }
@@ -386,6 +391,9 @@ namespace Illogic
 
         VoiceEngine voice;
         string voiceError, lastAudioList = "";
+        string voiceDevices = "";                       // the mic and output the effects run with
+        DateTime voiceRetryAt = DateTime.MaxValue;      // when to try again after the engine failed
+        int voiceFails;
 
         // The running engine (for the meters), or null.
         public VoiceEngine Voice { get { return voice; } }
@@ -393,12 +401,17 @@ namespace Illogic
         // Why the effects aren't sending, or null when all is well.
         public string VoiceProblem { get { return voiceError; } }
 
-        static string AudioListKey()
+        static string AudioListKey(List<AudioDevice> mics, List<AudioDevice> outs)
         {
             var names = new List<string>();
-            foreach (var d in Audio.List(true)) names.Add(d.Id);
-            foreach (var d in Audio.List(false)) names.Add(d.Id);
+            foreach (var d in mics) names.Add(d.Id);
+            foreach (var d in outs) names.Add(d.Id);
             return string.Join("|", names);
+        }
+
+        static string VoiceDevicesKey(AudioDevice mic, AudioDevice output)
+        {
+            return (mic != null ? mic.Id : "") + "|" + (output != null ? output.Id : "");
         }
 
         // Virtual microphones: recording from one of these would feed the effects back into themselves
@@ -430,6 +443,7 @@ namespace Illogic
 
         public void SetVoiceOn(bool on)
         {
+            voiceFails = 0;
             S.VoiceOn = on;
             S.Save();
             RestartVoice();
@@ -455,6 +469,7 @@ namespace Illogic
         {
             if (voice != null) { voice.Stop(); voice = null; }
             voiceError = null; voiceMicId = null;
+            voiceRetryAt = DateTime.MaxValue;   // without an engine failure, only a device change helps
             autoLevel = new AutoLevel();
             // A preview never opens the microphone for the live effects: it would send to the same
             // virtual microphone as the real app. Test your voice still works.
@@ -462,15 +477,28 @@ namespace Illogic
             else if (S.VoiceOn)
             {
                 AudioDevice mic = PickVoiceMic(Audio.List(true)), output = PickVoiceOut(Audio.List(false));
+                voiceDevices = VoiceDevicesKey(mic, output);
                 // Without somewhere to send the result there's no point keeping the microphone open.
                 if (mic == null) voiceError = "No microphone found.";
                 else if (output == null) voiceError = "Install VB-CABLE so other apps can hear the effects. Until then, try them with Test your voice.";
                 else
                 {
                     var engine = new VoiceEngine(mic.Id, output.Id, S.Voice);
+                    DateTime started = DateTime.UtcNow;
                     engine.Failed += msg =>
                     {
-                        try { invoker.BeginInvoke((MethodInvoker)delegate { if (voice == engine) { voice.Stop(); voice = null; voiceError = msg; UpdateUi(); } }); }
+                        try
+                        {
+                            invoker.BeginInvoke((MethodInvoker)delegate
+                            {
+                                if (voice != engine) return;
+                                voice.Stop(); voice = null; voiceError = msg;
+                                if ((DateTime.UtcNow - started).TotalMinutes > 1) voiceFails = 0;   // it ran fine for a while
+                                voiceRetryAt = DateTime.UtcNow.AddSeconds(Math.Min(300, 10 << Math.Min(voiceFails, 5)));
+                                voiceFails++;
+                                UpdateUi();
+                            });
+                        }
                         catch { }
                     };
                     voice = engine;
@@ -535,7 +563,7 @@ namespace Illogic
                 if (d.Battery >= 0) lastBattery[d.Wpid] = d.Battery;
                 if (known && before > 10 && d.Battery >= 0 && d.Battery <= 10 && d.Charge == 0)
                     tray.ShowBalloonTip(5000, d.Name + " battery is low",
-                        "It has " + d.Battery + "% left. Charge it or change the batteries soon.", ToolTipIcon.Warning);
+                        "It has " + d.BatteryText + " left. Charge it or change the batteries soon.", ToolTipIcon.Warning);
             }
             UpdateUi();
             if (form != null && !form.IsDisposed) form.DevicesChanged();
@@ -546,7 +574,7 @@ namespace Illogic
         {
             if (!d.Online) return d.Name + " · asleep or off";
             if (d.Battery < 0) return d.Name;
-            return d.Name + " · " + d.Battery + "%" + (d.Charge == 1 ? ", charging" : d.Charge == 2 ? ", charged" : "");
+            return d.Name + " · " + d.BatteryText + (d.Charge == 1 ? ", charging" : d.Charge == 2 ? ", charged" : "");
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -555,9 +583,15 @@ namespace Illogic
             invoker.BeginInvoke((MethodInvoker)delegate
             {
                 var t = new System.Windows.Forms.Timer { Interval = 3000 };
-                t.Tick += delegate { t.Stop(); t.Dispose(); CheckDevices(true); };
+                t.Tick += delegate { t.Stop(); t.Dispose(); remap.Rehook(); CheckDevices(true); };
                 t.Start();
             });
+        }
+
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason != SessionSwitchReason.SessionUnlock) return;
+            try { invoker.BeginInvoke((MethodInvoker)delegate { remap.Rehook(); }); } catch { }
         }
 
         // ---------- Theme ----------
@@ -697,6 +731,7 @@ namespace Illogic
             levelTimer.Stop();
             if (voice != null) { voice.Stop(); voice = null; }
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             themeTimer.Stop();
             if (form != null) form.Close();
@@ -707,6 +742,14 @@ namespace Illogic
             remap.Dispose();
             logi.Dispose();
             ExitThread();
+        }
+
+        // Last resort when the app is about to end on an error: stop the key hook and give the
+        // buttons and keys back. Each step is on its own, so one failing doesn't stop the other.
+        public void GiveBackDevices()
+        {
+            try { remap.Dispose(); } catch (Exception ex) { Log.Write("Giving keys back failed: " + ex.Message); }
+            try { logi.Dispose(); } catch (Exception ex) { Log.Write("Giving buttons back failed: " + ex.Message); }
         }
 
         // ---------- Buttons and keys ----------

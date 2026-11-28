@@ -461,8 +461,7 @@ namespace Illogic
             }
             MenuRenderer.Apply(menu, Ui.S);
             menu.MinimumSize = new Size(Width, 0);
-            menu.Closed += delegate { BeginInvoke((MethodInvoker)menu.Dispose); };
-            menu.Show(this, new Point(0, Height + Ui.Px(4)));
+            Ui.ShowMenu(menu, this, new Point(0, Height + Ui.Px(4)));
         }
 
         protected override void OnClick(EventArgs e) { base.OnClick(e); Open(); }
@@ -911,12 +910,12 @@ namespace Illogic
         // Called about 30 times a second while there is sound to show.
         public void Push(float inPeakDb, float outPeakDb, float comp, float deEss)
         {
+            float i = Math.Max(Math.Max(Floor, inPeakDb), inDb - 1.2f), o = Math.Max(Math.Max(Floor, outPeakDb), outDb - 1.2f);
+            float c = Math.Max(comp, compDb - 0.4f), d = Math.Max(deEss, deEssDb - 0.4f);
+            bool same = live && i == inDb && o == outDb && c == compDb && d == deEssDb;   // silence: nothing to redraw
             live = true;
-            inDb = Math.Max(Math.Max(Floor, inPeakDb), inDb - 1.2f);
-            outDb = Math.Max(Math.Max(Floor, outPeakDb), outDb - 1.2f);
-            compDb = Math.Max(comp, compDb - 0.4f);
-            deEssDb = Math.Max(deEss, deEssDb - 0.4f);
-            Invalidate();
+            inDb = i; outDb = o; compDb = c; deEssDb = d;
+            if (!same) Invalidate();
         }
 
         public void Idle()
