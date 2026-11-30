@@ -170,6 +170,20 @@ namespace Illogic
             }
         }
 
+        // Whether a microphone offers Windows' AI noise removal (see AudioStream.RemoveNoise). The
+        // first check per microphone opens a stream without starting it, so no audio is read.
+        public static bool CanRemoveNoise(string id)
+        {
+            bool ok;
+            lock (noiseRemoval) if (noiseRemoval.TryGetValue(id, out ok)) return ok;
+            try { using (var s = new AudioStream(id, true, 1, 20)) ok = s.CanRemoveNoise; }
+            catch { ok = false; }
+            lock (noiseRemoval) noiseRemoval[id] = ok;
+            return ok;
+        }
+
+        static readonly Dictionary<string, bool> noiseRemoval = new Dictionary<string, bool>();
+
         internal static IMMDeviceEnumerator NewEnumerator()
         {
             return (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
@@ -247,7 +261,11 @@ namespace Illogic
         IAudioClient client;
         IAudioCaptureClient cap;
         IAudioRenderClient ren;
+        IAudioEffectsManager fx;       // capture only, and only on Windows 11 versions that have it
         readonly AutoResetEvent ready = new AutoResetEvent(false);
+
+        // AUDIO_EFFECT_TYPE_DEEP_NOISE_SUPPRESSION: Windows' AI noise removal, part of Voice Clarity.
+        static readonly Guid DeepNoiseSuppression = new Guid("6f64add0-8211-11e2-8c70-2c27d7f001fa");
 
         public AudioStream(string deviceId, bool capture, int channels, int bufferMs)
         {
@@ -271,6 +289,17 @@ namespace Illogic
                 object svc;
                 client.GetService(ref sid, out svc);
                 if (capture) cap = (IAudioCaptureClient)svc; else ren = (IAudioRenderClient)svc;
+                if (capture)
+                {
+                    try
+                    {
+                        Guid fid = typeof(IAudioEffectsManager).GUID;
+                        object f;
+                        client.GetService(ref fid, out f);
+                        fx = (IAudioEffectsManager)f;
+                    }
+                    catch { fx = null; }
+                }
             }
             catch
             {
@@ -280,6 +309,45 @@ namespace Illogic
         }
 
         public void Start() { client.Start(); }
+
+        // Whether Windows' AI noise removal can be switched for this stream.
+        public bool CanRemoveNoise { get { int state; return NoiseRemovalState(out state); } }
+
+        // Whether it's on. A change applies within about a third of a second, so this lags RemoveNoise.
+        public bool RemovingNoise { get { int state; return NoiseRemovalState(out state) && state == 1; } }
+
+        // Switches Windows' AI noise removal for this stream only: other apps recording from the
+        // same microphone don't change. Returns false when the microphone doesn't offer it.
+        public bool RemoveNoise(bool on)
+        {
+            if (!CanRemoveNoise) return false;
+            try { fx.SetAudioEffectState(DeepNoiseSuppression, on ? 1 : 0); return true; }
+            catch (Exception ex) { Log.Write("Switching noise removal failed: " + ex.Message); return false; }
+        }
+
+        // Reads the stream's effect list: whether noise removal can be switched, and its state.
+        bool NoiseRemovalState(out int state)
+        {
+            state = 0;
+            if (fx == null) return false;
+            IntPtr list = IntPtr.Zero;
+            try
+            {
+                uint n;
+                fx.GetAudioEffects(out list, out n);
+                for (int i = 0; i < n; i++)
+                {
+                    // AUDIO_EFFECT: GUID id, BOOL canSetState, AUDIO_EFFECT_STATE state.
+                    var e = new IntPtr(list.ToInt64() + i * 24);
+                    if ((Guid)Marshal.PtrToStructure(e, typeof(Guid)) != DeepNoiseSuppression) continue;
+                    state = Marshal.ReadInt32(e, 20);
+                    return Marshal.ReadInt32(e, 16) != 0;
+                }
+                return false;
+            }
+            catch { return false; }
+            finally { if (list != IntPtr.Zero) Marshal.FreeCoTaskMem(list); }
+        }
 
         public bool Wait(int ms) { return ready.WaitOne(ms); }
 
@@ -324,6 +392,7 @@ namespace Illogic
             if (client != null) try { client.Stop(); } catch { }
             if (cap != null) { Marshal.ReleaseComObject(cap); cap = null; }
             if (ren != null) { Marshal.ReleaseComObject(ren); ren = null; }
+            if (fx != null) { Marshal.ReleaseComObject(fx); fx = null; }
             if (client != null) { Marshal.ReleaseComObject(client); client = null; }
             if (dev != null) { Marshal.ReleaseComObject(dev); dev = null; }
             if (en != null) { Marshal.ReleaseComObject(en); en = null; }
@@ -422,5 +491,15 @@ namespace Illogic
     {
         void GetBuffer(uint frames, out IntPtr data);
         void ReleaseBuffer(uint frames, int flags);
+    }
+
+    // The audio effects Windows applies to one stream, some of which an app may switch (Windows 11 22H2 and later).
+    [ComImport, Guid("4460B3AE-4B44-4527-8676-7548A8ACD260"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEffectsManager
+    {
+        void RegisterAudioEffectsChangedNotificationCallback(IntPtr client);
+        void UnregisterAudioEffectsChangedNotificationCallback(IntPtr client);
+        void GetAudioEffects(out IntPtr effects, out uint count);      // CoTaskMem array of AUDIO_EFFECT
+        void SetAudioEffectState(Guid effectId, int state);
     }
 }

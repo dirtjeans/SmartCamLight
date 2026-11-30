@@ -597,7 +597,7 @@ namespace Illogic
             Info = "", Check = "", Chevron = "", Reset = "", Startup = "",
             Block = "", Sliders = "", Webcam = "",
             Mic = "", MicOff = "", Equalizer = "", Speaker = "", Record = "", Volume = "",
-            Download = "",
+            Download = "", Broom = "",
             Mouse = "", Keyboard = "", Speed = "", Scroll = "",
             Reverse = "", Sideways = "", Lock = "", Add = "", Edit = "", Globe = "";
     }

@@ -20,19 +20,25 @@ namespace Illogic
         float inPeak, outPeak;     // largest sample since the last TakeMeters call
         float levelPeak;           // largest input sample since the last TakeLevel call
         volatile bool clipped;     // an input sample reached full scale since the last TakeLevel call
+        volatile bool removeNoise, noiseChanged = true;
 
         // Raised once if a device fails or disappears, on an audio thread.
         public event Action<string> Failed;
 
-        public VoiceEngine(string micId, string outId, VoiceParams p)
+        public VoiceEngine(string micId, string outId, VoiceParams p, bool removeNoise)
         {
             this.micId = micId; this.outId = outId;
             chain = new VoiceChain(p);
+            this.removeNoise = removeNoise;
         }
 
         public bool Sending { get { return outId != null; } }
 
         public void SetParams(VoiceParams p) { Interlocked.Exchange(ref pending, p.Clone()); }
+
+        // Windows' AI noise removal on the microphone, before the voice chain. Other apps that
+        // record from the same microphone don't change.
+        public void SetNoiseRemoval(bool on) { removeNoise = on; noiseChanged = true; }
 
         public void Start()
         {
@@ -89,6 +95,12 @@ namespace Illogic
                 while (!stop)
                 {
                     mic.Wait(200);      // after a timeout, Read still checks that the device is there
+                    if (noiseChanged)
+                    {
+                        noiseChanged = false;
+                        bool on = removeNoise, ok = mic.RemoveNoise(on);
+                        if (on) Log.Write(ok ? "Noise removal on" : "Noise removal isn't available for this microphone");
+                    }
                     int n;
                     while (!stop && (n = mic.Read(buf, 0)) > 0)
                     {
@@ -221,7 +233,9 @@ namespace Illogic
         }
     }
 
-    // "Test my voice": records a few seconds into memory (never to disk).
+    // "Test my voice": records a few seconds into memory (never to disk). When the microphone offers
+    // Windows' AI noise removal, a second stream records the same moment with it on, so playback
+    // can switch noise removal on and off without recording again.
     sealed class ClipRecorder
     {
         volatile bool cancel;
@@ -230,20 +244,35 @@ namespace Illogic
         public float TakePeak() { float p = peak; peak = 0; return p; }
         public void Cancel() { cancel = true; }
 
-        // done(clip, error) runs on the recording thread. The clip is null when cancelled or failed.
-        public ClipRecorder(string micId, int seconds, Action<float[], string> done)
+        // done(clip, clean, error) runs on the recording thread. clean is the copy with noise
+        // removal, or null when the microphone doesn't offer it. Both are null when cancelled or failed.
+        public ClipRecorder(string micId, int seconds, Action<float[], float[], string> done)
         {
             var t = new Thread(delegate ()
             {
-                float[] clip = new float[seconds * Audio.Rate];
+                float[] clip = new float[seconds * Audio.Rate], clean = null;
                 string error = null;
                 IntPtr boost = Audio.BoostThread();
-                AudioStream mic = null;
+                AudioStream mic = null, cleanMic = null;
                 try
                 {
                     mic = new AudioStream(micId, true, 1, 20);
+                    mic.RemoveNoise(false);
+                    try
+                    {
+                        cleanMic = new AudioStream(micId, true, 1, 20);
+                        if (cleanMic.RemoveNoise(true))
+                        {
+                            clean = new float[clip.Length];
+                            // Windows applies the change within about 300 ms: start once it has.
+                            for (int i = 0; i < 20 && !cleanMic.RemovingNoise; i++) Thread.Sleep(50);
+                        }
+                        else { cleanMic.Dispose(); cleanMic = null; }
+                    }
+                    catch { if (cleanMic != null) cleanMic.Dispose(); cleanMic = null; }
                     var tmp = new float[Audio.Rate];
-                    int got = 0;
+                    int got = 0, gotClean = 0;
+                    if (cleanMic != null) cleanMic.Start();
                     mic.Start();
                     while (got < clip.Length && !cancel)
                     {
@@ -257,16 +286,38 @@ namespace Illogic
                             if (pk > peak) peak = pk;
                             got += c;
                         }
+                        // Both streams run on the same device clock, so draining the second one
+                        // whenever the first has data keeps them in step.
+                        if (cleanMic != null)
+                            while (gotClean < clean.Length && (n = cleanMic.Read(tmp, 0)) > 0)
+                            {
+                                int c = Math.Min(n, clean.Length - gotClean);
+                                Array.Copy(tmp, 0, clean, gotClean, c);
+                                gotClean += c;
+                            }
                     }
-                    if (cancel) clip = null;
+                    // Collect the last few milliseconds of the copy with noise removal.
+                    for (int i = 0; i < 10 && cleanMic != null && gotClean < clean.Length && !cancel; i++)
+                    {
+                        Thread.Sleep(10);
+                        int n;
+                        while (gotClean < clean.Length && (n = cleanMic.Read(tmp, 0)) > 0)
+                        {
+                            int c = Math.Min(n, clean.Length - gotClean);
+                            Array.Copy(tmp, 0, clean, gotClean, c);
+                            gotClean += c;
+                        }
+                    }
+                    if (cancel) clip = clean = null;
                 }
-                catch (Exception ex) { error = VoiceEngine.Describe(ex); clip = null; }
+                catch (Exception ex) { error = VoiceEngine.Describe(ex); clip = clean = null; }
                 finally
                 {
+                    if (cleanMic != null) cleanMic.Dispose();
                     if (mic != null) mic.Dispose();
                     Audio.UnboostThread(boost);
                 }
-                done(clip, error);
+                done(clip, clean, error);
             }) { IsBackground = true, Name = "Voice test recording" };
             t.Start();
         }
@@ -274,36 +325,49 @@ namespace Illogic
 
     // The test clip's sound, block by block. It loops the clip and runs the voice effects on it all
     // the time, so the effects' state is always warm. Switching between the effects and the
-    // original blends over 10 ms, and new settings apply from the next block.
-    // Fill runs on one thread; Effects and SetParams may be used from any thread.
+    // original, or noise removal on and off, blends over 10 ms, and new settings apply from the
+    // next block. The original is always the clip without noise removal.
+    // Fill runs on one thread; Effects, Clean and SetParams may be used from any thread.
     sealed class ClipMixer
     {
         const int Fade = Audio.Rate / 200;          // 5 ms fade at each end of the clip, so the loop doesn't click
-        readonly float[] clip;
+        readonly float[] clip, clean;               // clean: the copy with noise removal, or null
         readonly VoiceChain chain;
         VoiceParams pending;
-        volatile bool effects;
-        double mix;                                 // 0 = original, 1 = effects
+        volatile bool effects, useClean;
+        double mix, cleanMix;                       // 0 = original, 1 = effects; 0 = clip, 1 = clean
         int at;
         float[] wet = new float[0];
         float inPeak, outPeak, compDb, deEssDb;     // largest since the last TakeMeters call
 
-        public ClipMixer(float[] recording, VoiceParams p, bool effects)
+        public ClipMixer(float[] recording, float[] cleanRecording, VoiceParams p, bool effects, bool removeNoise)
         {
-            clip = (float[])recording.Clone();
-            int f = Math.Min(Fade, clip.Length / 2);
-            for (int i = 0; i < f; i++)
-            {
-                float g = (float)i / f;
-                clip[i] *= g;
-                clip[clip.Length - 1 - i] *= g;
-            }
+            clip = Faded(recording);
+            if (cleanRecording != null) clean = Faded(cleanRecording);
             chain = new VoiceChain(p);
             this.effects = effects;
             mix = effects ? 1 : 0;
+            useClean = removeNoise;
+            cleanMix = removeNoise && clean != null ? 1 : 0;
+        }
+
+        static float[] Faded(float[] recording)
+        {
+            var c = (float[])recording.Clone();
+            int f = Math.Min(Fade, c.Length / 2);
+            for (int i = 0; i < f; i++)
+            {
+                float g = (float)i / f;
+                c[i] *= g;
+                c[c.Length - 1 - i] *= g;
+            }
+            return c;
         }
 
         public bool Effects { get { return effects; } set { effects = value; } }
+
+        // Whether the effects start from the copy with noise removal. Without that copy, it changes nothing.
+        public bool Clean { get { return useClean; } set { useClean = value; } }
 
         public void SetParams(VoiceParams p) { Interlocked.Exchange(ref pending, p.Clone()); }
 
@@ -318,14 +382,17 @@ namespace Illogic
         public void Fill(float[] dst, int n)
         {
             if (wet.Length < n) wet = new float[n];
+            double cleanTarget = useClean && clean != null ? 1 : 0, cleanStep = 1.0 / (2 * Fade);
             for (int i = 0; i < n; i++)
             {
                 dst[i] = clip[at];
+                if (cleanMix < cleanTarget) cleanMix = Math.Min(cleanTarget, cleanMix + cleanStep);
+                else if (cleanMix > cleanTarget) cleanMix = Math.Max(cleanTarget, cleanMix - cleanStep);
+                wet[i] = cleanMix == 0 ? clip[at] : (float)(cleanMix * clean[at] + (1 - cleanMix) * clip[at]);
                 if (++at == clip.Length) at = 0;
             }
             var p = Interlocked.Exchange(ref pending, null);
             if (p != null) chain.Configure(p);
-            Array.Copy(dst, wet, n);
             chain.Process(wet, 0, n);
             float c, e;
             chain.TakeReduction(out c, out e);
@@ -359,9 +426,9 @@ namespace Illogic
         public void Stop() { stop = true; }
 
         // done(error) runs on the playback thread when playback is stopped or fails.
-        public ClipPlayer(float[] clip, VoiceParams p, bool effects, Action<string> done)
+        public ClipPlayer(float[] clip, float[] clean, VoiceParams p, bool effects, bool removeNoise, Action<string> done)
         {
-            Mixer = new ClipMixer(clip, p, effects);
+            Mixer = new ClipMixer(clip, clean, p, effects, removeNoise);
             var t = new Thread(delegate ()
             {
                 string error = null;

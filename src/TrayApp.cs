@@ -23,6 +23,8 @@ namespace Illogic
         readonly ToolStripMenuItem miStatus, miPower, miSmart, miPresets, miPreview, miVoice, miVoicePresets;
         readonly MenuSlider msBright, msTemp;
         readonly System.Windows.Forms.Timer pollTimer, refreshTimer, debounceTimer, camApplyTimer, saveTimer, themeTimer;
+        DateTime menuOpenedAt = DateTime.MinValue, menuClosedAt = DateTime.MinValue;
+        bool clickOpensMenu;
         readonly DeviceChangeWindow devWin;
         readonly Control invoker;
         SettingsForm form;
@@ -94,7 +96,22 @@ namespace Illogic
             saveTimer.Tick += delegate { saveTimer.Stop(); S.Save(); };
 
             tray = new NotifyIcon { ContextMenuStrip = menu, Text = Program.Name, Visible = true };
-            tray.MouseClick += delegate (object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowSettings(); };
+            // A click on the icon opens the menu, and Settings… in it opens the window.
+            menu.Opened += delegate { menuOpenedAt = DateTime.UtcNow; };
+            menu.Closed += delegate { menuClosedAt = DateTime.UtcNow; };
+            tray.MouseDown += delegate (object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                // Clicking the icon while the menu is open closes it, as with Windows' own icons. A quick
+                // second click, as in a double-click, opens it again instead.
+                DateTime now = DateTime.UtcNow;
+                bool open = menu.Visible || (now - menuClosedAt).TotalMilliseconds < 300;
+                clickOpensMenu = !open || (now - menuOpenedAt).TotalMilliseconds <= SystemInformation.DoubleClickTime;
+            };
+            tray.MouseUp += delegate (object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left && clickOpensMenu) { clickOpensMenu = false; ShowTrayMenu(); }
+            };
 
             // Initial state
             SensorMonitor.Start();
@@ -155,7 +172,7 @@ namespace Illogic
             if (S.FirstRun && !Program.Preview)
             {
                 S.Save();
-                tray.ShowBalloonTip(4000, Program.Name + " is running", "It lives in the system tray. Click the icon for settings.", ToolTipIcon.Info);
+                tray.ShowBalloonTip(4000, Program.Name + " is running", "It lives in the system tray. Click the icon for the menu, then choose Settings to open the window.", ToolTipIcon.Info);
             }
             if (showSettings) ShowSettings();
         }
@@ -456,6 +473,13 @@ namespace Illogic
             if (form != null) form.ReloadVoice();
         }
 
+        public void SetNoiseRemoval(bool on)
+        {
+            S.NoiseRemoval = on;
+            S.Save();
+            if (voice != null) voice.SetNoiseRemoval(on);
+        }
+
         // A voice setting changed: the running effects follow at once.
         public void VoiceParamsChanged()
         {
@@ -483,7 +507,7 @@ namespace Illogic
                 else if (output == null) voiceError = "Install VB-CABLE so other apps can hear the effects. Until then, try them with Test your voice.";
                 else
                 {
-                    var engine = new VoiceEngine(mic.Id, output.Id, S.Voice);
+                    var engine = new VoiceEngine(mic.Id, output.Id, S.Voice, S.NoiseRemoval);
                     DateTime started = DateTime.UtcNow;
                     engine.Failed += msg =>
                     {
@@ -704,6 +728,21 @@ namespace Illogic
                 if (old != null) old.Dispose();
             }
             if (form != null && !form.IsDisposed) { form.RefreshStatus(); form.RefreshVoice(); }
+        }
+
+        // NotifyIcon only opens its menu by itself on a right-click. Its own private method puts the
+        // menu by the taskbar and makes it close when you click somewhere else, so use that.
+        static readonly System.Reflection.MethodInfo showContextMenu = typeof(NotifyIcon).GetMethod("ShowContextMenu",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+        void ShowTrayMenu()
+        {
+            if (showContextMenu != null)
+            {
+                try { showContextMenu.Invoke(tray, null); return; }
+                catch (Exception ex) { Log.Write("Tray menu: " + ex.GetBaseException().Message); }
+            }
+            menu.Show(Cursor.Position);
         }
 
         public void ShowSettings()

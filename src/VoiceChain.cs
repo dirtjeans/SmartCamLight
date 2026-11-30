@@ -70,9 +70,14 @@ namespace Illogic
             foreach (var f in fields) sb.AppendLine(prefix + f.Name + "=" + ((int)f.GetValue(this)).ToString(CultureInfo.InvariantCulture));
         }
 
-        // Presets from published broadcast and podcast practice (NPR, Sound On Sound, iZotope).
-        // Natural suits calls, where the meeting app also levels the voice.
-        public static readonly string[] PresetNames = { "Natural", "Broadcast", "Warm radio", "Bright podcast" };
+        // Presets from published broadcast, podcast and streaming practice (NPR, Sound On Sound,
+        // iZotope, Waves, OBS, SoundGirls). Natural suits calls, where the meeting app also levels
+        // the voice. Blue never published the numbers behind its own presets.
+        public static readonly string[] PresetNames =
+        {
+            "Natural", "Broadcast", "Warm radio", "Bright podcast",
+            "Streaming", "Smooth", "Higher voice", "Late night", "Noisy room",
+        };
 
         public static VoiceParams Preset(string name)
         {
@@ -94,11 +99,57 @@ namespace Illogic
                     p.DeEssHz = 6000; p.DeEssDb = 4; p.CeilingDb = -1;
                     break;
                 case "Bright podcast":
-                    p.LowCutHz = 120; p.LowCutSlope = 18; p.GateDb = -45; p.GateRatio = 3; p.GateRangeDb = 12;
+                    // A 100 Hz low cut keeps deep voices full; presence stays at +4 to avoid harshness.
+                    p.LowCutHz = 100; p.LowCutSlope = 18; p.GateDb = -45; p.GateRatio = 3; p.GateRangeDb = 12;
                     p.MudHz = 250; p.MudDb = -4;
                     p.CompThresholdDb = -26; p.CompRatio10 = 30; p.CompAttackMs = 10; p.CompReleaseMs = 100;
-                    p.BassHz = 120; p.BassDb = -2; p.PresenceHz = 4500; p.PresenceDb = 5; p.AirHz = 10000; p.AirDb = 6;
+                    p.BassHz = 120; p.BassDb = -2; p.PresenceHz = 4500; p.PresenceDb = 4; p.AirHz = 10000; p.AirDb = 6;
                     p.DeEssHz = 7000; p.DeEssDb = 8; p.CeilingDb = -1;
+                    break;
+                case "Streaming":
+                    // Cuts through game audio: fast, firm compression and a tight gate for keyboard noise
+                    // (OBS's expander and compressor guides).
+                    p.LowCutHz = 100; p.LowCutSlope = 18; p.DePop = 60; p.GateDb = -40; p.GateRatio = 4; p.GateRangeDb = 18;
+                    p.MudHz = 300; p.MudDb = -3;
+                    p.CompThresholdDb = -24; p.CompRatio10 = 60; p.CompAttackMs = 3; p.CompReleaseMs = 60;
+                    p.BassHz = 120; p.BassDb = -1; p.PresenceHz = 3000; p.PresenceDb = 5; p.AirHz = 12000; p.AirDb = 1;
+                    p.DeEssHz = 6000; p.DeEssDb = 6; p.CeilingDb = -1;
+                    break;
+                case "Smooth":
+                    // For harsh or sibilant voices: a dip in the 3-5 kHz harsh zone (Waves, iZotope) and a
+                    // deep de-esser starting low (Apple's sibilance ranges).
+                    p.LowCutHz = 80; p.LowCutSlope = 12; p.DePop = 40; p.GateDb = -50; p.GateRatio = 2; p.GateRangeDb = 8;
+                    p.MudHz = 300; p.MudDb = -1;
+                    p.CompThresholdDb = -24; p.CompRatio10 = 30; p.CompAttackMs = 5; p.CompReleaseMs = 120;
+                    p.BassHz = 150; p.BassDb = 2; p.PresenceHz = 3500; p.PresenceDb = -3; p.AirHz = 10000; p.AirDb = -2;
+                    p.DeEssHz = 5000; p.DeEssDb = 10; p.CeilingDb = -1;
+                    break;
+                case "Higher voice":
+                    // Keeps the body of a higher voice (fundamental about 160-300 Hz, SoundGirls): warmth
+                    // at 200 Hz, air rather than upper-mid presence, and de-essing higher up.
+                    p.LowCutHz = 100; p.LowCutSlope = 12; p.DePop = 40; p.GateDb = -50; p.GateRatio = 2; p.GateRangeDb = 10;
+                    p.MudHz = 450; p.MudDb = -2;
+                    p.CompThresholdDb = -24; p.CompRatio10 = 30; p.CompAttackMs = 8; p.CompReleaseMs = 120;
+                    p.BassHz = 200; p.BassDb = 2; p.PresenceHz = 4000; p.PresenceDb = -1; p.AirHz = 12000; p.AirDb = 3;
+                    p.DeEssHz = 7500; p.DeEssDb = 6; p.CeilingDb = -1;
+                    break;
+                case "Late night":
+                    // Late-night FM: deep lows with some sparkle on top (the Yeti 2's "Smile" EQ) and heavy,
+                    // slow levelling. The strong de-popper offsets the bass boost.
+                    p.LowCutHz = 60; p.LowCutSlope = 12; p.DePop = 70; p.GateDb = -50; p.GateRatio = 2; p.GateRangeDb = 10;
+                    p.MudHz = 400; p.MudDb = -3;
+                    p.CompThresholdDb = -34; p.CompRatio10 = 60; p.CompAttackMs = 10; p.CompReleaseMs = 250;
+                    p.BassHz = 100; p.BassDb = 8; p.PresenceHz = 3000; p.PresenceDb = 1; p.AirHz = 12000; p.AirDb = 3;
+                    p.DeEssHz = 6000; p.DeEssDb = 6; p.CeilingDb = -1;
+                    break;
+                case "Noisy room":
+                    // Fans, PC noise and traffic: a steep low cut, a deep gate between words, and light
+                    // compression, since every dB of compression raises the noise too (Sound On Sound).
+                    p.LowCutHz = 140; p.LowCutSlope = 18; p.DePop = 50; p.GateDb = -38; p.GateRatio = 4; p.GateRangeDb = 20;
+                    p.MudHz = 300; p.MudDb = -3;
+                    p.CompThresholdDb = -20; p.CompRatio10 = 20; p.CompAttackMs = 10; p.CompReleaseMs = 100;
+                    p.BassHz = 120; p.BassDb = 0; p.PresenceHz = 3000; p.PresenceDb = 3; p.AirHz = 10000; p.AirDb = -3;
+                    p.DeEssHz = 6500; p.DeEssDb = 4; p.OutputDb = 2; p.CeilingDb = -1;
                     break;
             }
             return p;

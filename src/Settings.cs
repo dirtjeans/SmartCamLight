@@ -54,6 +54,7 @@ namespace Illogic
         public Dictionary<string, string> CamValues = new Dictionary<string, string>();
         public bool VoiceOn = false;
         public bool AutoLevel = false;                   // automatic input level for the voice microphone
+        public bool NoiseRemoval = false;                // Windows' AI noise removal on the voice microphone
         public string VoiceMic = "", VoiceOut = "";      // device IDs; empty picks automatically
         public VoiceParams Voice = new VoiceParams();
         // Mouse and keyboard settings the user changed, as "<wpid>.<key>". The device worker reads
@@ -97,6 +98,7 @@ namespace Illogic
                         case "CameraId": s.CameraId = v; break;
                         case "VoiceOn": s.VoiceOn = v == "1"; break;
                         case "AutoLevel": s.AutoLevel = v == "1"; break;
+                        case "NoiseRemoval": s.NoiseRemoval = v == "1"; break;
                         case "VoiceMic": s.VoiceMic = v; break;
                         case "VoiceOut": s.VoiceOut = v; break;
                         case "KeyboardDrawing": s.KeyboardDrawing = v; break;
@@ -181,6 +183,7 @@ namespace Illogic
                 foreach (var kv in CamValues) sb.AppendLine("cam." + kv.Key + "=" + kv.Value);
                 sb.AppendLine("VoiceOn=" + (VoiceOn ? "1" : "0"));
                 sb.AppendLine("AutoLevel=" + (AutoLevel ? "1" : "0"));
+                sb.AppendLine("NoiseRemoval=" + (NoiseRemoval ? "1" : "0"));
                 sb.AppendLine("VoiceMic=" + VoiceMic);
                 sb.AppendLine("VoiceOut=" + VoiceOut);
                 Voice.Write(sb, "voice.");
