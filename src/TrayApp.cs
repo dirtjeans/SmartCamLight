@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -112,14 +113,19 @@ namespace Illogic
 
             tray = new NotifyIcon { ContextMenuStrip = menu, Text = Program.Name, Visible = true };
             if (S.TrayMeter) trayMeter = new TrayMeter(ShowMeterIcon);
+            bigMeterTimer.Tick += delegate { MeterTick(); };
+            // A pinned meter comes back where it was, without taking the focus.
+            if (S.TrayMeter && S.MeterPinned) invoker.BeginInvoke((MethodInvoker)delegate { ShowPinnedMeter(); });
             // A click on the icon opens the menu, and Settings… in it opens the window.
             menu.Opened += delegate { menuOpenedAt = DateTime.UtcNow; };
             menu.Closed += delegate { menuClosedAt = DateTime.UtcNow; };
             tray.MouseDown += delegate (object s, MouseEventArgs e)
             {
-                // A right-click on an open meter only closes it, as a click on an open menu does.
+                // A right-click on an open meter only closes it, as a click on an open menu does. A
+                // pinned one stays open, and the click brings it to the front.
                 bool right = e.Button == MouseButtons.Right && S.TrayMeter;
-                bool meterOpen = meterMenu != null && (meterMenu.Visible || (DateTime.UtcNow - meterClosedAt).TotalMilliseconds < 300);
+                bool meterOpen = meterWin != null && !meterWin.IsDisposed && !meterWin.Pinned
+                    && (meterWin.Visible || (DateTime.UtcNow - meterClosedAt).TotalMilliseconds < 300);
                 meterClick = right && !meterOpen;
                 noMenu = right && meterOpen;
                 if (e.Button != MouseButtons.Left) return;
@@ -574,8 +580,7 @@ namespace Illogic
         // ---------- Mic level in the tray ----------
 
         TrayMeter trayMeter;                    // null while the setting is off
-        ContextMenuStrip meterMenu;             // the larger meter, made the first time it opens
-        MicMeterItem meterItem;
+        MeterWindow meterWin;                   // the larger meter, made the first time it opens
         readonly System.Windows.Forms.Timer bigMeterTimer = new System.Windows.Forms.Timer { Interval = 33 };
         bool meterClick, noMenu;                // what the right-click in progress should open
         DateTime meterClosedAt = DateTime.MinValue;
@@ -591,33 +596,88 @@ namespace Illogic
                 trayMeter.Hide();
                 trayMeter.Dispose();
                 trayMeter = null;
-                if (meterMenu != null) meterMenu.Close();
+                if (meterWin != null && !meterWin.IsDisposed) meterWin.Hide();     // a pinned one comes back with the setting
             }
+            if (on && S.MeterPinned) ShowPinnedMeter();
             UpdateUi();     // the menu's check mark and the Settings switch follow
         }
 
         void ShowMeterIcon(Icon icon) { tray.Icon = icon ?? currentIcon; }
 
+        // A right-click on the tray icon: the meter by the taskbar, or a pinned one to the front.
         void ShowBigMeter()
         {
-            if (meterMenu == null)
-            {
-                meterMenu = new ContextMenuStrip();
-                meterItem = new MicMeterItem(new MicMeter());
-                meterMenu.Items.Add(meterItem);
-                meterMenu.Opened += delegate { bigMeterTimer.Start(); };
-                meterMenu.Closed += delegate { bigMeterTimer.Stop(); meterClosedAt = DateTime.UtcNow; };
-                bigMeterTimer.Tick += delegate { meterItem.Meter.Push(voice != null ? voice.TakeViewPeak() : TrayMeter.Floor); };
-            }
-            MenuRenderer.Apply(meterMenu, Ui.ScaleAt(Cursor.Position));
-            meterMenu.ShowImageMargin = false;
+            MakeMeterWindow();
+            if (meterWin.Visible) { meterWin.Open(false); return; }
             if (voice != null) voice.TakeViewPeak();    // start from now, not from whenever it was last open
-            meterItem.Meter.Reset(voice != null ? voiceMicName : null);
-            // NotifyIcon's own way of opening its menu puts it by the taskbar and closes it on a
-            // click elsewhere, so lend it the meter for a moment.
-            tray.ContextMenuStrip = meterMenu;
-            try { ShowTrayMenu(); }
-            finally { tray.ContextMenuStrip = menu; }
+            meterWin.Meter.Reset();
+            Point pos;
+            if (!meterWin.Pinned || !SavedMeterPos(out pos) || !meterWin.PlaceAt(pos)) meterWin.PlaceNear(Cursor.Position);
+            meterWin.Open(false);
+        }
+
+        // At start-up, or when the setting comes back on: where it was left, without the focus.
+        void ShowPinnedMeter()
+        {
+            MakeMeterWindow();
+            if (meterWin.Visible) return;
+            if (voice != null) voice.TakeViewPeak();
+            meterWin.Meter.Reset();
+            Point pos;
+            if (!SavedMeterPos(out pos) || !meterWin.PlaceAt(pos))
+            {
+                // Its screen is gone: by the tray instead.
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                meterWin.PlaceNear(new Point(wa.Right - 1, wa.Bottom));
+            }
+            meterWin.Open(true);
+        }
+
+        void MakeMeterWindow()
+        {
+            if (meterWin != null && !meterWin.IsDisposed) return;
+            meterWin = new MeterWindow();
+            meterWin.SetPinned(S.MeterPinned);
+            meterWin.PinChanged += delegate
+            {
+                S.MeterPinned = meterWin.Pinned;
+                if (meterWin.Pinned) SaveMeterPos();
+                S.Save();
+            };
+            meterWin.Dragged += delegate { SaveMeterPos(); S.Save(); };
+            meterWin.VisibleChanged += delegate
+            {
+                if (meterWin.Visible) { MeterTick(); bigMeterTimer.Start(); }
+                else { bigMeterTimer.Stop(); meterClosedAt = DateTime.UtcNow; }
+            };
+        }
+
+        // About 30 times a second while it's open and Voice effects run, 4 times while they're off.
+        void MeterTick()
+        {
+            if (meterWin == null || meterWin.IsDisposed) { bigMeterTimer.Stop(); return; }
+            bool live = voice != null;
+            bigMeterTimer.Interval = live ? 33 : 250;
+            meterWin.Meter.SetMic(live ? voiceMicName : null);
+            if (live) meterWin.Meter.Push(voice.TakeViewPeak());
+            meterWin.CheckFocus();
+        }
+
+        void SaveMeterPos()
+        {
+            Point p = meterWin.Location;
+            S.MeterPos = p.X.ToString(CultureInfo.InvariantCulture) + "," + p.Y.ToString(CultureInfo.InvariantCulture);
+        }
+
+        bool SavedMeterPos(out Point p)
+        {
+            p = Point.Empty;
+            string[] f = (S.MeterPos ?? "").Split(',');
+            int x, y;
+            if (f.Length != 2 || !int.TryParse(f[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out x)
+                || !int.TryParse(f[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out y)) return false;
+            p = new Point(x, y);
+            return true;
         }
 
         public void SetAutoLevel(bool on)
@@ -705,6 +765,7 @@ namespace Illogic
         {
             if (!Ui.LoadTheme()) return;
             if (form != null && !form.IsDisposed) form.Rebuild();
+            if (meterWin != null && !meterWin.IsDisposed) meterWin.Retheme();
             UpdateUi();
         }
 
@@ -854,7 +915,7 @@ namespace Illogic
             tray.Visible = false;
             tray.Dispose();
             if (trayMeter != null) trayMeter.Dispose();
-            if (meterMenu != null) meterMenu.Dispose();
+            if (meterWin != null) meterWin.Dispose();
             devWin.DestroyHandle();
             litra.Dispose();
             remap.Dispose();

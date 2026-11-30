@@ -55,6 +55,8 @@ namespace Illogic
         public bool VoiceOn = false;
         public bool AutoLevel = false;                   // automatic input level for the voice microphone
         public bool TrayMeter = false;                   // the tray icon shows the mic level while you talk
+        public bool MeterPinned = false;                 // the larger meter stays open, and opens at start-up
+        public string MeterPos = "";                     // where the pinned meter goes: "x,y" in screen pixels
         public bool NoiseRemoval = false;                // Windows' AI noise removal on the voice microphone
         public string VoiceMic = "", VoiceOut = "";      // device IDs; empty picks automatically
         public VoiceParams Voice = new VoiceParams();
@@ -101,6 +103,8 @@ namespace Illogic
                         case "AutoLevel": s.AutoLevel = v == "1"; break;
                         case "NoiseRemoval": s.NoiseRemoval = v == "1"; break;
                         case "TrayMeter": s.TrayMeter = v == "1"; break;
+                        case "MeterPinned": s.MeterPinned = v == "1"; break;
+                        case "MeterPos": s.MeterPos = v; break;
                         case "VoiceMic": s.VoiceMic = v; break;
                         case "VoiceOut": s.VoiceOut = v; break;
                         case "KeyboardDrawing": s.KeyboardDrawing = v; break;
@@ -187,6 +191,8 @@ namespace Illogic
                 sb.AppendLine("AutoLevel=" + (AutoLevel ? "1" : "0"));
                 sb.AppendLine("NoiseRemoval=" + (NoiseRemoval ? "1" : "0"));
                 sb.AppendLine("TrayMeter=" + (TrayMeter ? "1" : "0"));
+                sb.AppendLine("MeterPinned=" + (MeterPinned ? "1" : "0"));
+                sb.AppendLine("MeterPos=" + MeterPos);
                 sb.AppendLine("VoiceMic=" + VoiceMic);
                 sb.AppendLine("VoiceOut=" + VoiceOut);
                 Voice.Write(sb, "voice.");
