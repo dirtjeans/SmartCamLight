@@ -108,6 +108,7 @@ namespace Illogic
         HidppReceiver rx;
         readonly List<LogiDevice> devices = new List<LogiDevice>();   // worker thread only
         DateTime nextBattery = DateTime.MinValue, nextPing = DateTime.MinValue;
+        DateTime nextRescan = DateTime.MaxValue;   // set when the receiver didn't answer part of a rescan
 
         List<LogiDevice> snapshot = new List<LogiDevice>();
         bool receiverFound;
@@ -380,10 +381,12 @@ namespace Illogic
                 taken.Clear(); thumbTaken.Clear();
                 for (int i = 0; i < live.Length; i++) LetGo(i);
                 nextPing = DateTime.UtcNow.AddSeconds(60);
+                nextRescan = DateTime.MaxValue;
                 Publish();
                 return;
             }
 
+            bool retry = !EnsureNotifications();
             // Before connecting: while another Logitech app runs, nothing is taken over.
             bool appChanged = CheckOtherApp();
             for (int n = 1; n <= 6; n++)
@@ -392,8 +395,10 @@ namespace Illogic
                 LogiDevice d = Find(n);
                 if (pair == null)
                 {
-                    // An error reply means the slot is empty; a timeout tells us nothing.
-                    if (rx.LastError != 0x100 && d != null) { devices.Remove(d); Forget(n); }
+                    // An error reply means the slot is empty; a timeout tells us nothing, so
+                    // the rescan is tried again soon (a receiver just plugged in can be slow).
+                    if (rx.LastError == 0x100) retry = true;
+                    else if (d != null) { devices.Remove(d); Forget(n); }
                     continue;
                 }
                 string wpid = pair[3].ToString("X2") + pair[4].ToString("X2");
@@ -407,12 +412,34 @@ namespace Illogic
                     devices.Add(d);
                     devices.Sort((a, b) => a.Slot.CompareTo(b.Slot));
                 }
-                Connect(d, false);
+                // Re-apply even to a device that looked online: a rescan follows start-up, resume
+                // from sleep or the receiver coming back, and each of those can reset the device.
+                Connect(d, true);
             }
             if (appChanged) foreach (var d in devices) ApplyRemaps(d, false);
             nextPing = DateTime.UtcNow.AddSeconds(60);
             nextBattery = DateTime.UtcNow.AddMinutes(5);
+            nextRescan = retry ? DateTime.UtcNow.AddSeconds(10) : DateTime.MaxValue;
             Publish();
+        }
+
+        // The receiver reports devices connecting and dropping (sub id 0x41) only while its
+        // "wireless notifications" flag is on. Logitech's own apps turn it on, but a receiver that
+        // was just plugged in has it off. Without those reports a mouse that wakes up goes
+        // unnoticed, and it has forgotten the buttons this app took over. The receiver keeps the
+        // flag only until it is unplugged. Returns false when the receiver didn't answer.
+        bool EnsureNotifications()
+        {
+            byte[] f = rx.ReadRegister(0xFF, 0x00);
+            if (f == null || f.Length < 3) return rx.LastError != 0x100;
+            if ((f[1] & 0x01) != 0 || Program.Preview) return true;
+            if (rx.WriteRegister(0xFF, 0x00, f[0], (byte)(f[1] | 0x01), f[2]))
+            {
+                Log.Write("Turned on the receiver's connection reports");
+                return true;
+            }
+            Log.Write(string.Format("Turning on the receiver's connection reports failed (error {0:X2})", rx.LastError));
+            return rx.LastError != 0x100;
         }
 
         void Periodic()
@@ -423,12 +450,15 @@ namespace Illogic
                 if (DateTime.UtcNow >= nextPing) { nextPing = DateTime.UtcNow.AddSeconds(60); DoRescan(); }
                 return;
             }
+            if (DateTime.UtcNow >= nextRescan) { DoRescan(); return; }
             bool changed = false;
             if (DateTime.UtcNow >= nextPing)
             {
-                // Safety net for a missed connection event: look for devices that woke up.
+                // Safety net for a missed connection event: look for devices that woke up, and
+                // check that awake ones still have the buttons this app took over.
                 nextPing = DateTime.UtcNow.AddSeconds(60);
-                foreach (var d in devices) if (!d.Online && Connect(d, true)) changed = true;
+                foreach (var d in devices)
+                    if (d.Online ? CheckTaken(d) : Connect(d, true)) changed = true;
             }
             if (DateTime.UtcNow >= nextBattery)
             {
@@ -457,7 +487,9 @@ namespace Illogic
                 return;
             }
             Thread.Sleep(200);   // give the device a moment after the link comes up
-            for (int attempt = 0; attempt < 3 && !Connect(d, true); attempt++) Thread.Sleep(700);
+            bool ok = false;
+            for (int attempt = 0; attempt < 3 && !(ok = Connect(d, true)); attempt++) Thread.Sleep(700);
+            Log.Write(d.Name + (ok ? " connected again; settings and buttons applied" : " connected again but didn't answer"));
             Publish();
         }
 
@@ -989,6 +1021,37 @@ namespace Illogic
             }
             if (allowed) d.checkedTaken = true;
             UpdateLive(d);
+        }
+
+        // Once a minute, for an awake device: reads whether one button this app took over is
+        // still taken (or the thumb wheel). A device that slept and woke up without a connection
+        // report has forgotten them; it is then connected again, which takes them back. If it
+        // doesn't answer, it is asleep, and the next ping or report connects it. Returns true
+        // when something changed.
+        bool CheckTaken(LogiDevice d)
+        {
+            if (!d.Ready || Program.Preview || otherApp != null) return false;
+            HashSet<int> mine;
+            byte[] r;
+            bool kept;
+            if (taken.TryGetValue(d.Slot, out mine) && mine.Count > 0)
+            {
+                int cid = 0;
+                foreach (int c in mine) { cid = c; break; }
+                r = Call(d, d.fReprog, 2, (byte)(cid >> 8), (byte)cid);
+                kept = r != null && (r[2] & 0x01) != 0;
+            }
+            else if (thumbTaken.Contains(d.Slot))
+            {
+                r = Call(d, d.fThumb, 1);
+                kept = r != null && r[0] != 0;
+            }
+            else return false;
+            if (kept) return false;
+            if (r != null) Log.Write(d.Name + " had forgotten the buttons taken over. Taking them again.");
+            ReleaseHeld(d.Slot);
+            Connect(d, true);
+            return true;
         }
 
         // 0x1B04 setCidReporting: take over (0x03) or give back (0x02). Never "persistently"

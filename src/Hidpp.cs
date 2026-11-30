@@ -12,8 +12,10 @@ namespace Illogic
     // collections: short reports (id 0x10, 7 bytes) and long reports (id 0x11, 20 bytes). Requests
     // go out on whichever fits; replies and notifications can come back on either, so both are read.
     //
-    // Only a small, known set of requests is ever sent: register reads to the receiver, and
-    // feature calls to the paired devices. No firmware, DFU or pairing commands exist here.
+    // Only a small, known set of requests is ever sent: register reads to the receiver, one
+    // register write that turns on its connection reports (register 0x00, kept only until it is
+    // unplugged), and feature calls to the paired devices. No firmware, DFU or pairing commands
+    // exist here.
     class HidppReceiver : IDisposable
     {
         public const byte SwId = 0x0E;       // our software id; replies echo it, notifications carry 0
@@ -164,6 +166,20 @@ namespace Illogic
             byte[] data = new byte[r.Length - 4];
             Array.Copy(r, 4, data, 0, data.Length);
             return data;
+        }
+
+        // HID++ 1.0 short register write (0x00-0xFF), three value bytes. Used only for the
+        // receiver's notification flags (register 0x00).
+        public bool WriteRegister(byte dev, byte reg, byte b0, byte b1, byte b2)
+        {
+            byte[] msg = { 0x10, dev, 0x80, reg, b0, b1, b2 };
+            return Send(shortPipe, msg, delegate (byte[] x)
+            {
+                if (x[1] != dev) return 0;
+                if (x[0] == 0x10 && x[2] == 0x8F && x[3] == 0x80 && x[4] == reg) return -1;
+                if (x[2] == 0x80 && x[3] == reg) return 1;
+                return 0;
+            }) != null;
         }
 
         // HID++ 2.0 feature call. Returns the 16 reply parameter bytes, or null (see LastError).
