@@ -2,6 +2,7 @@
 #
 #   .\install.ps1               installs the build in bin\ that suits this PC
 #   .\install.ps1 -Exe <path>   installs that exe instead
+#   .\install.ps1 -NoStart      installs without starting it afterwards
 #   .\install.ps1 -Uninstall    removes the app; your settings stay in %APPDATA%\Illogic
 #
 # Installing copies the app to %LOCALAPPDATA%\Programs\Illogic, adds it to the Start menu and lists it in
@@ -9,6 +10,7 @@
 # is closed first and started again afterwards.
 param(
     [string]$Exe,
+    [switch]$NoStart,
     [switch]$Uninstall
 )
 
@@ -103,5 +105,6 @@ if ($run -and -not $run.ToLower().Contains($target.ToLower())) {
 }
 
 # Start the app: quietly in the tray after an update, with its settings window after a first install.
-if ($wasRunning) { Start-Process $target -ArgumentList '--tray' } else { Start-Process $target }
+if ($NoStart) { Write-Host "Start $name from the Start menu." }
+elseif ($wasRunning) { Start-Process $target -ArgumentList '--tray' } else { Start-Process $target }
 Write-Host "Installed $name $version in $dir"

@@ -28,7 +28,7 @@ namespace Illogic
         readonly DeviceChangeWindow devWin;
         readonly Control invoker;
         SettingsForm form;
-        Icon currentIcon;
+        Icon currentIcon;                       // the lamp; the mic meter takes its place while you talk
         string lastIconKey = "", lastCamList = "";
         bool previewStartup, previewActive;
         readonly string ownProcess = System.Diagnostics.Process.GetCurrentProcess().ProcessName;
@@ -89,18 +89,37 @@ namespace Illogic
             menu.Items.Add(new ToolStripMenuItem("Exit", null, delegate { Exit(); }));
             // Styled on every opening: the taskbar's monitor can have a different scale than the
             // settings window's, and the theme may have changed.
-            menu.Opening += delegate { UpdateUi(); MenuRenderer.Apply(menu, Ui.ScaleAt(Cursor.Position)); };
+            menu.Opening += delegate (object s, System.ComponentModel.CancelEventArgs e)
+            {
+                // With the tray meter on, a right-click opens the larger meter instead, or only
+                // closes it when it was open.
+                if (meterClick || noMenu)
+                {
+                    e.Cancel = true;
+                    if (meterClick) invoker.BeginInvoke((MethodInvoker)ShowBigMeter);
+                    meterClick = noMenu = false;
+                    return;
+                }
+                UpdateUi();
+                MenuRenderer.Apply(menu, Ui.ScaleAt(Cursor.Position));
+            };
             MenuRenderer.Apply(menu, Ui.S);
 
             saveTimer = new System.Windows.Forms.Timer { Interval = 500 };
             saveTimer.Tick += delegate { saveTimer.Stop(); S.Save(); };
 
             tray = new NotifyIcon { ContextMenuStrip = menu, Text = Program.Name, Visible = true };
+            if (S.TrayMeter) trayMeter = new TrayMeter(ShowMeterIcon);
             // A click on the icon opens the menu, and Settings… in it opens the window.
             menu.Opened += delegate { menuOpenedAt = DateTime.UtcNow; };
             menu.Closed += delegate { menuClosedAt = DateTime.UtcNow; };
             tray.MouseDown += delegate (object s, MouseEventArgs e)
             {
+                // A right-click on an open meter only closes it, as a click on an open menu does.
+                bool right = e.Button == MouseButtons.Right && S.TrayMeter;
+                bool meterOpen = meterMenu != null && (meterMenu.Visible || (DateTime.UtcNow - meterClosedAt).TotalMilliseconds < 300);
+                meterClick = right && !meterOpen;
+                noMenu = right && meterOpen;
                 if (e.Button != MouseButtons.Left) return;
                 // Clicking the icon while the menu is open closes it, as with Windows' own icons. A quick
                 // second click, as in a double-click, opens it again instead.
@@ -492,7 +511,7 @@ namespace Illogic
         public void RestartVoice()
         {
             if (voice != null) { voice.Stop(); voice = null; }
-            voiceError = null; voiceMicId = null;
+            voiceError = null; voiceMicId = null; voiceMicName = null;
             voiceRetryAt = DateTime.MaxValue;   // without an engine failure, only a device change helps
             autoLevel = new AutoLevel();
             // A preview never opens the microphone for the live effects: it would send to the same
@@ -527,6 +546,7 @@ namespace Illogic
                     };
                     voice = engine;
                     voiceMicId = mic.Id;
+                    voiceMicName = mic.Name;
                     voice.Start();
                     Log.Write("Voice effects: " + mic.Name + " -> " + output.Name);
                 }
@@ -549,6 +569,54 @@ namespace Illogic
         // The automatic level wanted to cut, but the microphone's level was already as low as it goes.
         public bool LevelAtMinimum { get { return levelAtMinimum; } }
 
+        // ---------- Mic level in the tray ----------
+
+        TrayMeter trayMeter;                    // null while the setting is off
+        ContextMenuStrip meterMenu;             // the larger meter, made the first time it opens
+        MicMeterItem meterItem;
+        readonly System.Windows.Forms.Timer bigMeterTimer = new System.Windows.Forms.Timer { Interval = 33 };
+        bool meterClick, noMenu;                // what the right-click in progress should open
+        DateTime meterClosedAt = DateTime.MinValue;
+        string voiceMicName;                    // the microphone the running effects use, for the meter
+
+        public void SetTrayMeter(bool on)
+        {
+            S.TrayMeter = on;
+            S.Save();
+            if (on && trayMeter == null) trayMeter = new TrayMeter(ShowMeterIcon);
+            if (!on && trayMeter != null)
+            {
+                trayMeter.Hide();
+                trayMeter.Dispose();
+                trayMeter = null;
+                if (meterMenu != null) meterMenu.Close();
+            }
+        }
+
+        void ShowMeterIcon(Icon icon) { tray.Icon = icon ?? currentIcon; }
+
+        void ShowBigMeter()
+        {
+            if (meterMenu == null)
+            {
+                meterMenu = new ContextMenuStrip();
+                meterItem = new MicMeterItem(new MicMeter());
+                meterMenu.Items.Add(meterItem);
+                meterMenu.Opened += delegate { bigMeterTimer.Start(); };
+                meterMenu.Closed += delegate { bigMeterTimer.Stop(); meterClosedAt = DateTime.UtcNow; };
+                bigMeterTimer.Tick += delegate { meterItem.Meter.Push(voice != null ? voice.TakeViewPeak() : TrayMeter.Floor); };
+            }
+            MenuRenderer.Apply(meterMenu, Ui.ScaleAt(Cursor.Position));
+            meterMenu.ShowImageMargin = false;
+            if (voice != null) voice.TakeViewPeak();    // start from now, not from whenever it was last open
+            meterItem.Meter.Reset(voice != null ? voiceMicName : null);
+            // NotifyIcon's own way of opening its menu puts it by the taskbar and closes it on a
+            // click elsewhere, so lend it the meter for a moment.
+            tray.ContextMenuStrip = meterMenu;
+            try { ShowTrayMenu(); }
+            finally { tray.ContextMenuStrip = menu; }
+        }
+
         public void SetAutoLevel(bool on)
         {
             S.AutoLevel = on;
@@ -559,9 +627,10 @@ namespace Illogic
 
         void LevelTick()
         {
-            if (voice == null) return;
+            if (voice == null) { if (trayMeter != null) trayMeter.Hide(); return; }
             float peak; bool clipped;
             voice.TakeLevel(out peak, out clipped);
+            if (trayMeter != null) trayMeter.Push(peak, clipped);
             if (clipped || peak >= -1) lastOverload = DateTime.UtcNow;
             if (!S.AutoLevel || Program.Preview || voiceMicId == null) return;
             float delta = autoLevel.Update(clock.Elapsed.TotalSeconds, peak, clipped);
@@ -724,7 +793,7 @@ namespace Illogic
                 lastIconKey = iconKey;
                 Icon old = currentIcon;
                 currentIcon = IconArt.MakeIcon(SystemInformation.SmallIconSize.Width, lightOn, cameraInUse, !LightConnected);
-                tray.Icon = currentIcon;
+                if (trayMeter == null || !trayMeter.Showing) tray.Icon = currentIcon;
                 if (old != null) old.Dispose();
             }
             if (form != null && !form.IsDisposed) { form.RefreshStatus(); form.RefreshVoice(); }
@@ -742,7 +811,7 @@ namespace Illogic
                 try { showContextMenu.Invoke(tray, null); return; }
                 catch (Exception ex) { Log.Write("Tray menu: " + ex.GetBaseException().Message); }
             }
-            menu.Show(Cursor.Position);
+            (tray.ContextMenuStrip ?? menu).Show(Cursor.Position);
         }
 
         public void ShowSettings()
@@ -771,6 +840,7 @@ namespace Illogic
             saveTimer.Stop(); S.Save();
             SensorMonitor.Stop();
             levelTimer.Stop();
+            bigMeterTimer.Stop();
             if (voice != null) { voice.Stop(); voice = null; }
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             SystemEvents.SessionSwitch -= OnSessionSwitch;
@@ -779,6 +849,8 @@ namespace Illogic
             if (form != null) form.Close();
             tray.Visible = false;
             tray.Dispose();
+            if (trayMeter != null) trayMeter.Dispose();
+            if (meterMenu != null) meterMenu.Dispose();
             devWin.DestroyHandle();
             litra.Dispose();
             remap.Dispose();

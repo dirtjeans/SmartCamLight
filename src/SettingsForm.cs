@@ -37,7 +37,7 @@ namespace Illogic
         // Microphone page
         const int MicPage = 2;
         bool audioLoaded;
-        Toggle tVoice, tMute, tAuto, tNoise;
+        Toggle tVoice, tMute, tAuto, tNoise, tTrayMeter;
         SettingRow rowGain, rowNoise;
         string gainState = "";
         SettingRow rowVoice, rowTest, rowPresetInfo;
@@ -892,6 +892,11 @@ namespace Illogic
             tAuto.Toggled += delegate { app.SetAutoLevel(tAuto.Checked); LoadMicLevel(); };
             lv.Add(new SettingRow(G.Volume, "Automatic level",
                 "Turns your level down at once when your voice gets too loud, and up slowly when it's too quiet. Works while Voice effects are on.", tAuto));
+            tTrayMeter = new Toggle(true);
+            tTrayMeter.SetInstant(app.S.TrayMeter);
+            tTrayMeter.Toggled += delegate { app.SetTrayMeter(tTrayMeter.Checked); };
+            lv.Add(new SettingRow(G.MicLevel, "Level in the tray",
+                "While you talk, the tray icon shows how loud your mic is. Right-click it for a bigger meter. Works while Voice effects are on.", tTrayMeter));
             lv.Add(new SettingRow(G.MicOff, "Mute", "Silences this microphone for every app", tMute));
             rowGain = lv.Add(new SettingRow(G.Info, "Gain knob", GainKnobText, null));
 

@@ -599,7 +599,8 @@ namespace Illogic
             Mic = "", MicOff = "", Equalizer = "", Speaker = "", Record = "", Volume = "",
             Download = "", Broom = "",
             Mouse = "", Keyboard = "", Speed = "", Scroll = "",
-            Reverse = "", Sideways = "", Lock = "", Add = "", Edit = "", Globe = "";
+            Reverse = "", Sideways = "", Lock = "", Add = "", Edit = "", Globe = "",
+            MicLevel = "";
     }
 
     // Themed renderer for context menus (tray menu, dropdowns). Each menu is styled for the DPI
@@ -656,8 +657,8 @@ namespace Illogic
 
         void Style(ToolStripItem item, Font font)
         {
-            var slider = item as MenuSliderItem;
-            if (slider != null) { slider.Restyle(s, font); return; }
+            var row = item as IMenuRow;
+            if (row != null) { row.Restyle(s, font); return; }
             item.Padding = new Padding(Px(2), Px(6), Px(2), Px(6));
             item.ForeColor = Ui.Text;
             var mi = item as ToolStripMenuItem;

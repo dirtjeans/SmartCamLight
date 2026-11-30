@@ -19,6 +19,7 @@ namespace Illogic
         Thread micThread, outThread;
         float inPeak, outPeak;     // largest sample since the last TakeMeters call
         float levelPeak;           // largest input sample since the last TakeLevel call
+        float viewPeak;            // largest input sample since the last TakeViewPeak call (the tray's big meter)
         volatile bool clipped;     // an input sample reached full scale since the last TakeLevel call
         volatile bool removeNoise, noiseChanged = true;
 
@@ -74,6 +75,9 @@ namespace Illogic
             clip = clipped; clipped = false;
         }
 
+        // The input's loudest moment since the last call, in dBFS, for the larger meter the tray opens.
+        public float TakeViewPeak() { float p = viewPeak; viewPeak = 0; return ToDb(p); }
+
         public static float ToDb(float peak) { return peak <= 1e-5f ? -100 : (float)(20 * Math.Log10(peak)); }
 
         public static float Peak(float[] buf, int offset, int n)
@@ -109,6 +113,7 @@ namespace Illogic
                         float pk = Peak(buf, 0, n);
                         if (pk > inPeak) inPeak = pk;
                         if (pk > levelPeak) levelPeak = pk;
+                        if (pk > viewPeak) viewPeak = pk;
                         if (pk >= 0.999f) clipped = true;
                         chain.Process(buf, 0, n);
                         pk = Peak(buf, 0, n);

@@ -240,7 +240,10 @@ namespace Illogic
     // Hosts a MenuSlider in a ContextMenuStrip. The menu places the row in its text column at the
     // row's preferred width; the slider control itself is then stretched to the menu's right edge.
     // The item keeps its size, so the stretch never feeds back into the menu's own width.
-    class MenuSliderItem : ToolStripControlHost
+    // A row hosted in a themed menu that sizes itself for the monitor the menu opens on.
+    interface IMenuRow { void Restyle(float scale, Font font); }
+
+    class MenuSliderItem : ToolStripControlHost, IMenuRow
     {
         ToolStrip hooked;
 
