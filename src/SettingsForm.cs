@@ -984,6 +984,7 @@ namespace Illogic
         public void RefreshVoice()
         {
             if (tVoice.Checked != app.S.VoiceOn) { tVoice.SetInstant(app.S.VoiceOn); tVoice.Invalidate(); }
+            if (tTrayMeter.Checked != app.S.TrayMeter) { tTrayMeter.SetInstant(app.S.TrayMeter); tTrayMeter.Invalidate(); }
             string desc = app.VoiceProblem;
             if (desc == null)
                 desc = app.S.VoiceOn ? "On. Other apps hear the result when they use CABLE Output as their microphone."

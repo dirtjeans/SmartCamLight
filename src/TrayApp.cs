@@ -20,7 +20,7 @@ namespace Illogic
         readonly Dictionary<string, int> lastBattery = new Dictionary<string, int>();
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu;
-        readonly ToolStripMenuItem miStatus, miPower, miSmart, miPresets, miPreview, miVoice, miVoicePresets;
+        readonly ToolStripMenuItem miStatus, miPower, miSmart, miPresets, miPreview, miVoice, miVoicePresets, miTrayMeter;
         readonly MenuSlider msBright, msTemp;
         readonly System.Windows.Forms.Timer pollTimer, refreshTimer, debounceTimer, camApplyTimer, saveTimer, themeTimer;
         DateTime menuOpenedAt = DateTime.MinValue, menuClosedAt = DateTime.MinValue;
@@ -66,6 +66,7 @@ namespace Illogic
             miPreview = new ToolStripMenuItem("Camera preview", null, delegate { TogglePreview(); });
             miVoice = new ToolStripMenuItem("Voice effects", null, delegate { SetVoiceOn(!S.VoiceOn); });
             miVoicePresets = new ToolStripMenuItem("Voice preset");
+            miTrayMeter = new ToolStripMenuItem("Mic level in the tray", null, delegate { SetTrayMeter(!S.TrayMeter); });
             foreach (string name in VoiceParams.PresetNames)
             {
                 string n = name;
@@ -83,6 +84,7 @@ namespace Illogic
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(miVoice);
             menu.Items.Add(miVoicePresets);
+            menu.Items.Add(miTrayMeter);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(miPreview);
             menu.Items.Add(new ToolStripMenuItem("Settings…", null, delegate { ShowSettings(); }));
@@ -591,6 +593,7 @@ namespace Illogic
                 trayMeter = null;
                 if (meterMenu != null) meterMenu.Close();
             }
+            UpdateUi();     // the menu's check mark and the Settings switch follow
         }
 
         void ShowMeterIcon(Icon icon) { tray.Icon = icon ?? currentIcon; }
@@ -753,6 +756,7 @@ namespace Illogic
             }
             miPreview.Checked = form != null && !form.IsDisposed && form.PreviewOn;
             miVoice.Checked = S.VoiceOn;
+            miTrayMeter.Checked = S.TrayMeter;
             string voicePreset = S.Voice.PresetName();
             foreach (ToolStripMenuItem p in miVoicePresets.DropDownItems) p.Checked = p.Text == voicePreset;
 
