@@ -11,12 +11,13 @@ Logi Tune's *Smart Activation* stopped working on recent Windows 11 builds. Olde
 ## Features
 
 - **Smart activation**: the light turns on when any app starts using a camera, and off when it stops, after a delay you choose.
-- **Light control**: power, brightness and colour temperature (2700–6500 K). Use the settings window, or right-click the tray icon for live sliders.
+- **Light control**: power, brightness and colour temperature (2700–6500 K). Use the settings window, or click the tray icon for live sliders.
 - **Presets**: set the light with one click, from the settings window or the tray menu. Save the light as you have it as a new preset, or rename, update or delete one. A preset can set the colour alone, or the brightness too.
 - **Camera preview**: watch yourself on camera while you tune the light or the picture. With smart activation on, the light comes on with the preview, just as it will in a call. The camera only runs while the preview switch is on.
 - **Webcam settings**: brightness, contrast, saturation, hue, sharpness, white balance, exposure, gain, backlight compensation, zoom, focus, pan and tilt, with Auto where the camera supports it. Your values are re-applied whenever the camera reconnects.
-- **Voice effects**: low cut, de-popper, noise gate, mud cut, compressor, bass, presence and air, de-esser and a look-ahead limiter, with four presets (Natural, Broadcast, Warm radio, Bright podcast). Other apps hear the result through [VB-CABLE](https://vb-audio.com/Cable/), a free virtual microphone. Live meters show the input, output and gain reduction.
-- **Test your voice**: record five seconds and play them back in a loop. Switch between the effects and the original, or change presets, while it plays. The clip stays in memory and is never saved.
+- **Voice effects**: low cut, de-popper, noise gate, mud cut, compressor, bass, presence and air, de-esser and a look-ahead limiter, with nine presets: Natural, Broadcast, Warm radio, Bright podcast, Streaming, Smooth, Higher voice, Late night and Noisy room. Other apps hear the result through [VB-CABLE](https://vb-audio.com/Cable/), a free virtual microphone. Live meters show the input, output and gain reduction.
+- **Noise removal**: Windows' AI noise suppression takes fans, typing and room noise out of your mic before the effects run. It's part of Windows' Voice Clarity, and Illogic turns it on only for its own copy of your mic, so other apps don't change. The switch is greyed out when Windows doesn't offer it for your mic.
+- **Test your voice**: record five seconds and play them back in a loop. Switch between the effects and the original, change presets, or turn Noise removal on and off while it plays. The clip stays in memory and is never saved.
 - **Microphone level and mute**: Windows' input level for your mic, beside the effects. **Automatic level** turns it down at once when your voice gets too loud and up slowly when it's too quiet, and the page warns you when the mic overloads.
 - **Ignore list**: apps whose camera use shouldn't trigger the light.
 - **Mouse and keyboard settings** for Logitech devices on a Unifying receiver: pointer speed (DPI), SmartShift and how easily it frees the wheel, scroll direction for the main and thumb wheels, Fn lock, the keyboard layout (Windows or Mac), and turning off keys such as Caps Lock or the Windows key. A setting only shows up if the device supports it. Your choices are applied again whenever a device wakes up or reconnects.
@@ -51,7 +52,7 @@ Requires Windows 10 (2004 or later) or Windows 11. Developed on Windows 11 build
    - `Illogic-arm64.exe` for Windows on ARM (Snapdragon) PCs
 2. Put it somewhere permanent, for example `%LOCALAPPDATA%\Programs\Illogic\`.
 3. Run it. The app is unsigned, so Windows SmartScreen may warn you: click **More info → Run anyway**. You can also build it yourself from source (see below).
-4. Click the tray icon to open the settings. Turn on **Start with Windows** on the General page.
+4. Click the tray icon and choose **Settings…** to open the settings window. Turn on **Start with Windows** on the General page.
 
 If Logi Tune is installed, quit it or turn off its Smart Activation so the two apps don't fight over the light.
 
@@ -106,7 +107,7 @@ To try the interface without touching anything, start the app with `--preview`. 
 | Mouse and keyboard features, battery levels, and re-applying settings when a device reconnects | `src/LogiDevices.cs` |
 | Tray app and smart activation logic | `src/TrayApp.cs` |
 | Tray menu sliders | `src/TrayMenu.cs` |
-| Sound devices, Windows input level and mute (WASAPI) | `src/AudioDevices.cs` |
+| Sound devices, Windows input level and mute, and Windows' noise removal (WASAPI) | `src/AudioDevices.cs` |
 | Voice effects and presets | `src/VoiceChain.cs` |
 | Live effects engine, test recording and looping playback | `src/VoiceEngine.cs` |
 | Automatic input level | `src/AutoLevel.cs` |
@@ -129,7 +130,7 @@ Settings and the log are stored in `%APPDATA%\Illogic\`. The first time it runs,
 
 Illogic is based on [SmartCamLight](https://github.com/Alvaroer412/SmartCamLight) by Alvaroer412.
 
-The voice presets follow published broadcast and podcast practice from NPR, Sound On Sound and iZotope. The compressor is the soft-knee design of Giannoulis, Massberg and Reiss (2012), and the filters come from Robert Bristow-Johnson's Audio EQ Cookbook.
+The voice presets follow published broadcast, podcast and streaming practice from NPR, Sound On Sound, iZotope, Waves, OBS and SoundGirls. The compressor is the soft-knee design of Giannoulis, Massberg and Reiss (2012), and the filters come from Robert Bristow-Johnson's Audio EQ Cookbook.
 
 The Litra HID commands were first documented by the open-source community, notably [timrogers/litra](https://github.com/timrogers/litra). The mouse and keyboard support follows the HID++ details in [Solaar](https://github.com/pwr-Solaar/Solaar), the open-source Logitech device manager for Linux.
 

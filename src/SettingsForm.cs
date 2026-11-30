@@ -37,8 +37,8 @@ namespace Illogic
         // Microphone page
         const int MicPage = 2;
         bool audioLoaded;
-        Toggle tVoice, tMute, tAuto;
-        SettingRow rowGain;
+        Toggle tVoice, tMute, tAuto, tNoise;
+        SettingRow rowGain, rowNoise;
         string gainState = "";
         SettingRow rowVoice, rowTest, rowPresetInfo;
         OptionalRow rowCable;
@@ -53,7 +53,7 @@ namespace Illogic
         // "Test your voice": the clip lives only in memory.
         ClipRecorder recorder;
         ClipPlayer player;
-        float[] clip;
+        float[] clip, cleanClip;        // cleanClip: the same moment with noise removal, or null
         int clipPeakDb;                 // the test clip's loudest moment, in dBFS
         FlatButton playingButton;
         DateTime recordStart;
@@ -802,8 +802,13 @@ namespace Illogic
         {
             { "Natural", "A light touch for calls. Teams and Zoom also level your voice, so the compression stays gentle." },
             { "Broadcast", "The classic radio sound: firm compression, with added warmth, presence and air." },
-            { "Warm radio", "The heaviest compression, extra low end and softer highs, for a close, intimate sound." },
+            { "Warm radio", "Heavy compression, extra low end and softer highs, for a close, intimate sound." },
             { "Bright podcast", "Crisp and forward: lots of presence and air, with a lighter low end." },
+            { "Streaming", "Punchy and forward, to cut through game sound. A tight gate keeps keyboard clicks out." },
+            { "Smooth", "For a voice that sounds harsh or spitty on the others. It softens the harsh range and tames S sounds." },
+            { "Higher voice", "Keeps a higher voice full instead of thin, with warmth low down and air on top." },
+            { "Late night", "Deep, close and velvety, like late-night FM: big lows, some sparkle and heavy leveling." },
+            { "Noisy room", "For fans, PC noise and traffic. It quiets the room between words. Turn on Noise removal to clean up the noise under your voice too." },
         };
 
         // Signed numbers with a true minus sign, as Windows Settings shows them.
@@ -829,8 +834,16 @@ namespace Illogic
                 app.S.VoiceMic = d.Id; app.S.Save();
                 if (app.S.VoiceOn) app.RestartVoice();
                 LoadMicLevel();
+                LoadNoiseRemoval();
             };
             main.Add(new SettingRow(G.Mic, "Microphone", "The microphone to clean up", ddMic));
+            tNoise = new Toggle(true);
+            tNoise.Toggled += delegate
+            {
+                app.SetNoiseRemoval(tNoise.Checked);
+                if (player != null) player.Mixer.Clean = tNoise.Checked;
+            };
+            rowNoise = main.Add(new SettingRow(G.Broom, "Noise removal", NoiseRemovalText, tNoise));
             ddOut = new DropDown { Placeholder = "VB-CABLE not installed" };
             ddOut.SelectionChanged += delegate
             {
@@ -966,6 +979,7 @@ namespace Illogic
             ddOut.SetItems(outs.ConvertAll(d => (object)d), app.PickVoiceOut(outs));
             rowCable.Shown = !outs.Exists(d => d.IsCableInput);
             LoadMicLevel();
+            LoadNoiseRemoval();
             pages[MicPage].Relayout();
         }
 
@@ -985,6 +999,36 @@ namespace Illogic
             rowMicLevel.Enabled = ok && !app.S.AutoLevel;
             tMute.Enabled = ok;
             rowMicLevel.Invalidate(); tMute.Invalidate(); tAuto.Invalidate();
+        }
+
+        const string NoiseRemovalText = "Windows' AI takes fans, typing and room noise out of your mic before the effects. Other apps that use this mic directly don't change.";
+
+        // Shows the saved choice, and checks in the background whether the chosen microphone offers
+        // Windows' AI noise removal.
+        void LoadNoiseRemoval()
+        {
+            if (tNoise.Checked != app.S.NoiseRemoval) { tNoise.SetInstant(app.S.NoiseRemoval); tNoise.Invalidate(); }
+            var d = ddMic.SelectedItem as AudioDevice;
+            if (d == null) { ShowNoiseRemoval(false); return; }
+            string id = d.Id;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = Audio.CanRemoveNoise(id);
+                OnUi(delegate
+                {
+                    var now = ddMic.SelectedItem as AudioDevice;
+                    if (now != null && now.Id == id) ShowNoiseRemoval(ok);
+                });
+            });
+        }
+
+        void ShowNoiseRemoval(bool available)
+        {
+            if (tNoise.Enabled == available) return;
+            tNoise.Enabled = available;
+            rowNoise.SetText("Noise removal", available ? NoiseRemovalText : "Windows doesn't offer AI noise removal for this microphone.");
+            tNoise.Invalidate();
+            if (current == MicPage) pages[MicPage].Relayout();
         }
 
         // The automatic level moved this microphone's level.
@@ -1028,14 +1072,15 @@ namespace Illogic
             if (player != null) player.Stop();
             var d = ddMic.SelectedItem as AudioDevice;
             if (d == null) { rowTest.SetText("Record a test", "No microphone found."); return; }
-            clip = null;
+            clip = cleanClip = null;
             recordStart = DateTime.UtcNow;
             ClipRecorder rec = null;
-            rec = new ClipRecorder(d.Id, TestSeconds, (result, error) => OnUi(delegate
+            rec = new ClipRecorder(d.Id, TestSeconds, (result, clean, error) => OnUi(delegate
             {
                 if (recorder != rec) return;
                 recorder = null;
                 clip = result;
+                cleanClip = clean;
                 if (result != null) clipPeakDb = (int)Math.Round(VoiceEngine.ToDb(VoiceEngine.Peak(result, 0, result.Length)));
                 meter.Idle();
                 UpdateTestButtons(error);
@@ -1056,7 +1101,7 @@ namespace Illogic
             }
             if (clip == null || recorder != null) return;
             ClipPlayer pl = null;
-            pl = new ClipPlayer(clip, app.S.Voice, effects, error => OnUi(delegate
+            pl = new ClipPlayer(clip, cleanClip, app.S.Voice, effects, app.S.NoiseRemoval, error => OnUi(delegate
             {
                 if (player != pl) return;
                 player = null; playingButton = null;
@@ -1093,7 +1138,7 @@ namespace Illogic
             else if (busy) { }
             else if (player != null)
                 rowTest.SetText(playingButton == btnPlayFx ? "Playing with effects" : "Playing the original",
-                    "It repeats until you click Stop. Click the other button to switch, or pick a preset or move a slider to hear the change. Through " + DefaultOutputName() + ".");
+                    "It repeats until you click Stop. Click the other button to switch. Pick a preset, move a slider or switch Noise removal to hear the change. Through " + DefaultOutputName() + ".");
             else if (clip != null && clipPeakDb < -30)
                 // The compressor, gate and de-esser respond to level, so a very quiet clip hides most of what they do.
                 rowTest.SetText("Your clip is too quiet", "It peaks at " + N(clipPeakDb) + " dB, so most effects have little to work on. Turn up your mic's gain until your voice reaches the green band, then record again.");
