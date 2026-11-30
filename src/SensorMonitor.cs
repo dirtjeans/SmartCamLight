@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace SmartCamLight
+namespace Illogic
 {
     // Uses Media Foundation's sensor activity monitor (Windows 10 2004+ / Windows 11).
     // Windows pushes a report whenever any process starts or stops streaming from a camera.
@@ -45,32 +45,49 @@ namespace SmartCamLight
             Running = false;
         }
 
-        // Process names currently streaming from any camera.
+        // Process names currently streaming from any camera. Called every second during a call.
         public static List<string> ActiveApps()
         {
             var result = new List<string>();
             lock (sync)
             {
+                var seen = new HashSet<int>();
                 foreach (var kv in devices)
                 {
                     foreach (int pid in kv.Value.Value)
                     {
+                        seen.Add(pid);
                         string name = ProcessName(pid);
                         if (name != null && !result.Contains(name)) result.Add(name);
                     }
                 }
+                foreach (int pid in new List<int>(procs.Keys))
+                    if (!seen.Contains(pid)) { procs[pid].P.Dispose(); procs.Remove(pid); }
             }
             return result;
         }
 
+        sealed class Proc { public Process P; public string Name; }
+
+        // Processes using a camera, kept while they do: looking a process up by id reads a list
+        // of every process, which is too much to do every second.
+        static readonly Dictionary<int, Proc> procs = new Dictionary<int, Proc>();
+
         static string ProcessName(int pid)
         {
-            try
+            Proc c;
+            if (!procs.TryGetValue(pid, out c))
             {
-                using (var p = Process.GetProcessById(pid))
-                    return p.HasExited ? null : p.ProcessName;
+                Process p = null;
+                try { p = Process.GetProcessById(pid); c = new Proc { P = p, Name = p.ProcessName }; }
+                catch { if (p != null) p.Dispose(); return null; }   // process is gone
+                procs[pid] = c;
             }
-            catch { return null; }   // process is gone
+            try { if (!c.P.HasExited) return c.Name; }
+            catch { }
+            procs.Remove(pid);
+            c.P.Dispose();
+            return null;
         }
 
         internal static void OnReport(IMFSensorActivitiesReport report)
